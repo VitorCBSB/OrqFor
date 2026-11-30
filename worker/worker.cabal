@@ -21,4 +21,4 @@ executable worker
     ghc-options: -Wall -threaded
     -- APIs do Windows usadas pela verificação da sessão gráfica (módulo SessaoGrafica)
     if os(windows)
-        extra-libraries: wtsapi32 user32
+        extra-libraries: wtsapi32 user32 shcore

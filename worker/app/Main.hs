@@ -13,6 +13,7 @@ import Ambiente (atualizarSituacaoSessao, novoAmbiente)
 import ConfigWorker (ConfigWorker (..), Resolucao (..), carregarConfig)
 import Log (registrar)
 import Sessao (manterConexao)
+import SessaoGrafica (prepararLeituraDaTela)
 
 main :: IO ()
 main = do
@@ -20,6 +21,8 @@ main = do
   hSetEncoding stderr utf8
   -- Logs imediatos mesmo quando a saída é redirecionada para arquivo ou pipe
   hSetBuffering stdout LineBuffering
+  -- Antes de qualquer leitura da tela (ver 'prepararLeituraDaTela')
+  prepararLeituraDaTela
 
   -- Arquivos do worker ficam ao lado do executável (o diretório de trabalho
   -- de uma tarefa agendada pode ser, por exemplo, C:\Windows\System32).
@@ -44,6 +47,9 @@ main = do
     <> case cfgResolucao cfg of
          Just (Resolucao l a) -> "; resolução exigida: " <> T.pack (show l) <> "x" <> T.pack (show a)
          Nothing -> "; resolução não verificada (campo \"resolucao\" ausente)"
+    <> case cfgEscala cfg of
+         Just e -> "; escala exigida: " <> T.pack (show e) <> "%"
+         Nothing -> "; escala não verificada (campo \"escala\" ausente)"
 
   let dirPendentes = dirExecutavel </> "resultados-pendentes"
       dirLogs = dirExecutavel </> "logs-execucao"

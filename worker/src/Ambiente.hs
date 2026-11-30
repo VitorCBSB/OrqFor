@@ -63,8 +63,12 @@ comTravaDeEstado amb acao = withMVar (ambTravaEstado amb) (const acao)
 -- | Verifica a sessão gráfica e registra no log quando a situação muda.
 atualizarSituacaoSessao :: Ambiente -> IO SituacaoSessao
 atualizarSituacaoSessao amb = do
-  let exigida = (\r -> (largura r, altura r)) <$> cfgResolucao (ambConfig amb)
-  atual <- verificarSessaoGrafica exigida
+  let cfg = ambConfig amb
+      requisitos = RequisitosTela
+        { reqResolucao = (\r -> (largura r, altura r)) <$> cfgResolucao cfg
+        , reqEscala = cfgEscala cfg
+        }
+  atual <- verificarSessaoGrafica requisitos
   anterior <- atomicModifyIORef' (ambUltimaSessao amb) (\a -> (Just atual, a))
   if anterior == Just atual
     then pure ()

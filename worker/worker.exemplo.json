@@ -10,5 +10,6 @@
     "argumentos": []
   },
   "pastaDemandas": "D:\\Demandas",
-  "resolucao": { "largura": 1920, "altura": 1080 }
+  "resolucao": { "largura": 1920, "altura": 1080 },
+  "escala": 100
 }

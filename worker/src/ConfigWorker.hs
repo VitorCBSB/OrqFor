@@ -34,7 +34,8 @@ import Util (tentar)
 -- >   "pa":   { "executavel": "C:\\Users\\PA\\Desktop\\PA_Auto\\run_ahk.bat", "argumentos": [] },
 -- >   "iped": { "executavel": "C:\\IPED\\iped.exe", "argumentos": [] },
 -- >   "pastaDemandas": "D:\\Demandas",
--- >   "resolucao": { "largura": 1920, "altura": 1080 }
+-- >   "resolucao": { "largura": 1920, "altura": 1080 },
+-- >   "escala": 100
 -- > }
 data ConfigWorker = ConfigWorker
   { cfgOrquestrador  :: String
@@ -53,6 +54,9 @@ data ConfigWorker = ConfigWorker
     -- ^ Resolução de tela exigida pelo script. Com outra resolução, o worker se
     -- declara indisponível e não recebe demandas. Opcional: sem o campo, a
     -- resolução não é verificada.
+  , cfgEscala        :: Maybe Int
+    -- ^ Escala de tela exigida, em porcentagem (ex.: 100). Mesmo comportamento
+    -- e mesma opcionalidade de 'cfgResolucao'.
   } deriving (Show, Generic)
 
 data Programa = Programa
@@ -130,6 +134,8 @@ carregarConfig caminho = do
                    <> problemasIni
                    <> [ "a largura e a altura do campo \"resolucao\" precisam ser maiores que zero"
                       | resolucaoInvalida ]
+                   <> [ "o campo \"escala\" precisa estar entre 100 e 500 (porcentagem)"
+                      | Just e <- [cfgEscala cfg], e < 100 || e > 500 ]
       pure $ if null problemas
         then Right cfg
         else Left $ "Configuração em " <> T.pack caminho <> ": " <> T.intercalate "; " problemas <> "."
