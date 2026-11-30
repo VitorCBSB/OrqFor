@@ -39,6 +39,7 @@ import Domain.Protocol
 import Domain.Types
 import Log (exibirDemanda, registrar)
 import Pendentes (gravarPendente)
+import Domain.Pastas (subpastaProcessadosIPED, subpastaProcessadosPA)
 import ScriptPA
 import Util (tentar)
 
@@ -90,20 +91,21 @@ executarDemanda amb demanda = do
     resultado <- tentar $
       prepararPasta pasta >>? \() ->
       configurarScriptPA pa pasta >>? \nomeUfdr -> do
-        anotar ("config.ini ajustado: SaveTo = " <> T.pack pasta <> ", ReportSubDir = " <> T.pack subdirPA)
+        anotar ("config.ini ajustado: SaveTo = " <> T.pack pasta <> ", ReportSubDir = " <> T.pack subpastaProcessadosPA)
         etapa ExecutandoPA
         rodar "Physical Analyzer" pa (takeDirectory (progExecutavel pa)) [] >>? \() ->
           localizarUfdr pasta nomeUfdr >>? \ufdr -> do
             anotar ("UFDR gerado: " <> T.pack ufdr)
             etapa ExecutandoIPED
-            rodar "IPED" iped pasta ["-d", ufdr, "-o", pasta </> subdirIPED]
+            rodar "IPED" iped pasta ["-d", ufdr, "-o", pasta </> subpastaProcessadosIPED]
 
     case resultado of
       Left e -> falhar ("Erro inesperado na execução: " <> T.pack (show e))
       Right (Left motivo) -> falhar motivo
       Right (Right ()) -> do
         anotar "processamento concluído."
-        reportar (DemandaConcluida did (CaminhoCompartilhado (T.pack pasta)))
+        -- Relativo à pasta de demandas: o orquestrador o resolve com a raiz dele
+        reportar (DemandaConcluida did (CaminhoCompartilhado (T.pack nome)))
 
 -- | Encadeia passos que podem falhar com um motivo: o segundo só roda se o
 -- primeiro tiver sucesso.
@@ -148,7 +150,7 @@ configurarScriptPA pa pasta = do
 -- dentro da pasta da demanda, desde que seja um só.
 localizarUfdr :: FilePath -> Maybe Text -> IO (Either Text FilePath)
 localizarUfdr pasta mNome = do
-  let esperado = (\n -> pasta </> subdirPA </> comExtensaoUfdr (T.unpack n)) <$> mNome
+  let esperado = (\n -> pasta </> subpastaProcessadosPA </> comExtensaoUfdr (T.unpack n)) <$> mNome
   achouEsperado <- maybe (pure False) doesFileExist esperado
   case esperado of
     Just caminho | achouEsperado -> pure (Right caminho)

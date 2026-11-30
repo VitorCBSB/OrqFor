@@ -28,7 +28,10 @@ newtype Email = Email { unEmail :: Text }
   deriving stock (Show, Eq, Generic)
   deriving newtype (ToJSON, FromJSON)
 
--- | Caminho relativo à raiz do compartilhamento de rede (ex: "2026/Caso_042/Evidencia_01")
+-- | Caminho relativo à raiz da pasta de demandas, que cada lado (orquestrador e
+-- workers) conhece pelo próprio caminho local. Componentes separados por "/"
+-- (ex: "demanda-12_20261130-113009" ou "2026/Caso_042/Evidencia_01").
+-- Ver "Domain.Pastas".
 newtype CaminhoCompartilhado = CaminhoCompartilhado { unCaminho :: Text }
   deriving stock (Show, Eq, Generic)
   deriving newtype (ToJSON, FromJSON)

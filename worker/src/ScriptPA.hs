@@ -3,9 +3,7 @@
 -- | O que o worker precisa saber do script AutoHotkey do Physical Analyzer
 -- (main.ahk): onde fica o config.ini dele e quais campos definem a saída.
 module ScriptPA
-  ( subdirPA
-  , subdirIPED
-  , caminhoConfigIni
+  ( caminhoConfigIni
   , ajustarConfigIni
   , nomeDoArquivoUfdr
   ) where
@@ -15,15 +13,7 @@ import qualified Data.Text as T
 import System.FilePath (takeDirectory, (</>))
 
 import ConfigIni
-
--- | Subpasta da pasta da demanda com a saída do Physical Analyzer (campo
--- ReportSubDir do config.ini).
-subdirPA :: FilePath
-subdirPA = "2_Processados_Cellebrite"
-
--- | Subpasta da pasta da demanda com a saída do IPED.
-subdirIPED :: FilePath
-subdirIPED = "3_Processados_IPED"
+import Domain.Pastas (subpastaProcessadosPA)
 
 -- | O script lê o config.ini da pasta em que está; o .bat que o executa fica
 -- na mesma pasta.
@@ -39,7 +29,7 @@ ajustarConfigIni :: FilePath -> ArquivoIni -> Either Text ArquivoIni
 ajustarConfigIni pastaDaDemanda =
   comValores secaoRelatorio
     [ ("SaveTo", T.pack pastaDaDemanda)
-    , ("ReportSubDir", T.pack subdirPA)
+    , ("ReportSubDir", T.pack subpastaProcessadosPA)
     ]
 
 -- | Nome do relatório UFDR (campo FileName), se definido.
