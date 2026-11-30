@@ -7,6 +7,7 @@
 -- módulo "Configuracao" do projeto shared.
 module ConfigWorker
   ( ConfigWorker (..)
+  , Resolucao (..)
   , carregarConfig
   ) where
 
@@ -27,7 +28,8 @@ import Util (tentar)
 -- >   "orquestrador": "10.0.0.5",
 -- >   "workerId": "WIN-WORKER-01",
 -- >   "executavel": "C:\\Users\\PA\\Desktop\\PA_Auto\\run_ahk.bat",
--- >   "argumentos": []
+-- >   "argumentos": [],
+-- >   "resolucao": { "largura": 1920, "altura": 1080 }
 -- > }
 data ConfigWorker = ConfigWorker
   { cfgOrquestrador :: String
@@ -39,7 +41,19 @@ data ConfigWorker = ConfigWorker
     -- AutoHotkey, ou o próprio AutoHotkey64.exe). Roda na pasta em que está.
   , cfgArgumentos   :: [String]
     -- ^ Argumentos passados ao programa (ex.: o caminho de um script .ahk)
+  , cfgResolucao    :: Maybe Resolucao
+    -- ^ Resolução de tela exigida pelo script. Com outra resolução, o worker se
+    -- declara indisponível e não recebe demandas. Opcional: sem o campo, a
+    -- resolução não é verificada.
   } deriving (Show, Generic)
+
+data Resolucao = Resolucao
+  { largura :: Int
+  , altura  :: Int
+  } deriving (Show, Eq, Generic)
+
+instance Aeson.FromJSON Resolucao where
+  parseJSON = Aeson.genericParseJSON Aeson.defaultOptions { Aeson.rejectUnknownFields = True }
 
 -- | Os campos do JSON são os nomes do record sem o prefixo "cfg"
 -- (ex.: cfgWorkerId -> workerId). Campos desconhecidos são recusados, para que
@@ -79,9 +93,14 @@ carregarConfig caminho = do
       let vazios = [ campo | (campo, valor) <- [ ("orquestrador", T.pack (cfgOrquestrador cfg))
                                                 , ("workerId", unWorkerId (cfgWorkerId cfg)) ]
                            , T.null (T.strip valor) ]
+          resolucaoInvalida = case cfgResolucao cfg of
+            Just (Resolucao l a) | l <= 0 || a <= 0 -> True
+            _ -> False
           problemas = [ "o campo \"" <> campo <> "\" está vazio" | campo <- vazios ]
                    <> [ "o arquivo do campo \"executavel\" não existe: " <> T.pack (cfgExecutavel cfg)
                       | not executavelExiste ]
+                   <> [ "a largura e a altura do campo \"resolucao\" precisam ser maiores que zero"
+                      | resolucaoInvalida ]
       pure $ if null problemas
         then Right cfg
         else Left $ "Configuração em " <> T.pack caminho <> ": " <> T.intercalate "; " problemas <> "."

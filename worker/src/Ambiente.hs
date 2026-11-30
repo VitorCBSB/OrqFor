@@ -18,7 +18,7 @@ import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import qualified Data.Text as T
 import qualified Network.WebSockets as WS
 
-import ConfigWorker (ConfigWorker (..))
+import ConfigWorker (ConfigWorker (..), Resolucao (..))
 import Domain.Protocol (MsgDoWorker)
 import Domain.Types (EstadoWorker (..), WorkerId)
 import Log (registrar)
@@ -63,7 +63,8 @@ comTravaDeEstado amb acao = withMVar (ambTravaEstado amb) (const acao)
 -- | Verifica a sessão gráfica e registra no log quando a situação muda.
 atualizarSituacaoSessao :: Ambiente -> IO SituacaoSessao
 atualizarSituacaoSessao amb = do
-  atual <- verificarSessaoGrafica
+  let exigida = (\r -> (largura r, altura r)) <$> cfgResolucao (ambConfig amb)
+  atual <- verificarSessaoGrafica exigida
   anterior <- atomicModifyIORef' (ambUltimaSessao amb) (\a -> (Just atual, a))
   if anterior == Just atual
     then pure ()

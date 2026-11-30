@@ -10,7 +10,7 @@ import System.FilePath (takeDirectory, (</>))
 import System.IO (BufferMode (LineBuffering), hSetBuffering, hSetEncoding, stderr, stdout, utf8)
 
 import Ambiente (atualizarSituacaoSessao, novoAmbiente)
-import ConfigWorker (carregarConfig)
+import ConfigWorker (ConfigWorker (..), Resolucao (..), carregarConfig)
 import Log (registrar)
 import Sessao (manterConexao)
 
@@ -39,7 +39,9 @@ main = do
     Left erro -> do
       registrar "Configuração" erro
       exitFailure
-  registrar "Configuração" $ "Lida de " <> T.pack caminhoConfig
+  registrar "Configuração" $ "Lida de " <> T.pack caminhoConfig <> case cfgResolucao cfg of
+    Just (Resolucao l a) -> "; resolução exigida: " <> T.pack (show l) <> "x" <> T.pack (show a)
+    Nothing -> "; resolução não verificada (campo \"resolucao\" ausente)"
 
   let dirPendentes = dirExecutavel </> "resultados-pendentes"
       dirLogs = dirExecutavel </> "logs-execucao"

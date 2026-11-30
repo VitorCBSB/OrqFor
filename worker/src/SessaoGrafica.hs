@@ -8,7 +8,9 @@
 -- * a sessão não está ativa (ex.: desconectada porque a conexão de área de
 --   trabalho remota foi fechada);
 -- * a área de trabalho do usuário não está em primeiro plano (tela bloqueada,
---   proteção de tela com senha, tela do Ctrl+Alt+Del ou do UAC).
+--   proteção de tela com senha, tela do Ctrl+Alt+Del ou do UAC);
+-- * a resolução da tela difere da exigida (as imagens e os deslocamentos de
+--   clique do script são calibrados para uma resolução específica).
 module SessaoGrafica
   ( SituacaoSessao (..)
   , verificarSessaoGrafica
@@ -17,11 +19,12 @@ module SessaoGrafica
 import Data.Text (Text)
 #if defined(mingw32_HOST_OS)
 import qualified Data.Text as T
-import Data.Word (Word32)
+import Data.Word (Word16, Word32)
 import Foreign.C.Types (CInt (..))
-import Foreign.Marshal.Alloc (alloca)
+import Foreign.Marshal.Alloc (alloca, allocaBytes)
+import Foreign.Marshal.Utils (fillBytes)
 import Foreign.Ptr (Ptr, castPtr, nullPtr)
-import Foreign.Storable (peek)
+import Foreign.Storable (peek, peekByteOff, pokeByteOff)
 #endif
 
 data SituacaoSessao
@@ -29,7 +32,9 @@ data SituacaoSessao
   | SessaoInutilizavel Text  -- ^ com o motivo, para log e para o orquestrador
   deriving (Show, Eq)
 
-verificarSessaoGrafica :: IO SituacaoSessao
+-- | Verifica a sessão. Se uma resolução (largura, altura) for informada, ela
+-- também é exigida.
+verificarSessaoGrafica :: Maybe (Int, Int) -> IO SituacaoSessao
 
 #if defined(mingw32_HOST_OS)
 
@@ -47,10 +52,12 @@ foreign import ccall unsafe "SwitchDesktop"
   c_SwitchDesktop :: Ptr () -> IO CInt
 foreign import ccall unsafe "CloseDesktop"
   c_CloseDesktop :: Ptr () -> IO CInt
+foreign import ccall unsafe "EnumDisplaySettingsW"
+  c_EnumDisplaySettingsW :: Ptr () -> Word32 -> Ptr () -> IO CInt
 foreign import ccall unsafe "GetLastError"
   c_GetLastError :: IO Word32
 
-verificarSessaoGrafica = do
+verificarSessaoGrafica resolucaoExigida = do
   mSessao <- sessaoDoProcesso
   case mSessao of
     Left erro -> pure (falhaNaVerificacao "ProcessIdToSessionId" erro)
@@ -61,7 +68,11 @@ verificarSessaoGrafica = do
       mEstado <- estadoDaConexao sessao
       case mEstado of
         Left erro -> pure (falhaNaVerificacao "WTSQuerySessionInformation" erro)
-        Right 0 -> verificarAreaDeTrabalho  -- 0 = WTSActive
+        Right 0 -> do  -- 0 = WTSActive
+          areaDeTrabalho <- verificarAreaDeTrabalho
+          case areaDeTrabalho of
+            SessaoUtilizavel -> verificarResolucao resolucaoExigida
+            inutilizavel -> pure inutilizavel
         Right estado -> pure $ SessaoInutilizavel $
           "a sessão " <> T.pack (show sessao) <> " está " <> nomeDoEstado estado
             <> "; a automação exige uma sessão ativa (ao encerrar um acesso remoto, devolva \
@@ -107,6 +118,39 @@ verificarAreaDeTrabalho = do
       "a área de trabalho do usuário não está em primeiro plano (tela bloqueada, proteção de \
       \tela com senha ou tela do Ctrl+Alt+Del/UAC aberta)"
 
+-- | Confere a resolução da tela principal, se uma for exigida.
+verificarResolucao :: Maybe (Int, Int) -> IO SituacaoSessao
+verificarResolucao Nothing = pure SessaoUtilizavel
+verificarResolucao (Just exigida) = do
+  atual <- resolucaoAtual
+  pure $ case atual of
+    Nothing -> SessaoInutilizavel
+      "não foi possível ler a resolução da tela (EnumDisplaySettings falhou)"
+    Just r | r == exigida -> SessaoUtilizavel
+    Just r -> SessaoInutilizavel $
+      "a resolução da tela é " <> exibir r <> ", mas a automação exige " <> exibir exigida
+        <> " (campo \"resolucao\" do worker.json)"
+  where
+    exibir (l, a) = T.pack (show l) <> "x" <> T.pack (show a)
+
+-- | Resolução atual da tela principal em pixels físicos, independente da escala
+-- do Windows (é o que o AutoHotkey enxerga em A_ScreenWidth/A_ScreenHeight).
+resolucaoAtual :: IO (Maybe (Int, Int))
+resolucaoAtual =
+  allocaBytes tamanhoDevMode $ \p -> do
+    fillBytes p 0 tamanhoDevMode
+    pokeByteOff p 68 (fromIntegral tamanhoDevMode :: Word16)   -- dmSize
+    -- dispositivo NULL = tela principal; 0xFFFFFFFF = ENUM_CURRENT_SETTINGS
+    ok <- c_EnumDisplaySettingsW nullPtr 0xFFFFFFFF p
+    if ok == 0
+      then pure Nothing
+      else do
+        largura <- peekByteOff p 172 :: IO Word32   -- dmPelsWidth
+        altura <- peekByteOff p 176 :: IO Word32    -- dmPelsHeight
+        pure (Just (fromIntegral largura, fromIntegral altura))
+  where
+    tamanhoDevMode = 220   -- sizeof(DEVMODEW)
+
 nomeDoEstado :: CInt -> Text
 nomeDoEstado estado = case estado of
   1 -> "conectada, mas sem usuário com logon"
@@ -131,6 +175,6 @@ falhaNaVerificacao funcao erro = SessaoInutilizavel $
 
 -- | Fora do Windows não há o que verificar; existe só para o projeto compilar
 -- em qualquer sistema (ex.: cabal build all na máquina Linux do orquestrador).
-verificarSessaoGrafica = pure SessaoUtilizavel
+verificarSessaoGrafica _ = pure SessaoUtilizavel
 
 #endif
