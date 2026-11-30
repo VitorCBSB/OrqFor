@@ -1,117 +1,221 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Execução de uma demanda: roda o programa configurado (ex.: o .bat que chama
--- o AutoHotkey) e reporta o resultado ao orquestrador.
+-- | Execução de uma demanda: processamento pelo Physical Analyzer (script
+-- AutoHotkey) seguido do processamento, pelo IPED, do UFDR gerado.
+--
+-- Cada demanda ganha uma pasta dentro de "pastaDemandas":
+--
+-- > demanda-<id>_<data de criação>\
+-- >     2_Processados_Cellebrite\    saída do Physical Analyzer, com o .ufdr
+-- >     3_Processados_IPED\          saída do IPED
+--
+-- A saída padrão e a de erro dos dois programas vão para o log da demanda, em
+-- 'ambDirLogs'. Cada programa tem sucesso se termina com o código 0.
 module Execucao
   ( executarDemanda
   ) where
 
 import Control.Concurrent.STM (atomically, writeTVar)
 import qualified Control.Exception as EX
+import Control.Monad (forM)
 import qualified Data.ByteString as BS
+import Data.Char (toLower)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Encoding.Error as TEE
 import qualified Data.Text.IO as TIO
-import Data.Time (defaultTimeLocale, formatTime, getZonedTime)
+import Data.Time (defaultTimeLocale, formatTime, getTimeZone, getZonedTime, utcToLocalTime)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory)
 import System.Exit (ExitCode (..))
-import System.FilePath (takeDirectory, (</>))
-import System.IO (IOMode (AppendMode), hClose, hFlush, hSetEncoding, openFile, utf8)
+import System.FilePath (takeDirectory, takeExtension, (</>))
+import System.IO
 import System.Process
 
 import Ambiente
-import ConfigWorker (ConfigWorker (..))
+import ConfigIni (gravarIni, lerIni)
+import ConfigWorker (ConfigWorker (..), Programa (..))
 import Domain.Protocol
 import Domain.Types
 import Log (exibirDemanda, registrar)
 import Pendentes (gravarPendente)
+import ScriptPA
 import Util (tentar)
 
--- | Executa o programa configurado para a demanda e reporta o resultado.
---
--- O programa roda na pasta em que está (como num duplo clique em um .bat), e
--- tudo o que ele escreve na saída padrão e de erro vai para um log da demanda
--- em 'ambDirLogs'. O sucesso é decidido pelo código de saída: 0 é sucesso.
 executarDemanda :: Ambiente -> Demanda -> IO ()
 executarDemanda amb demanda = do
+  nome <- nomeDaPasta demanda
   let did = demandaId demanda
       cfg = ambConfig amb
-      executavel = cfgExecutavel cfg
-      argumentos = cfgArgumentos cfg
+      pa = cfgPa cfg
+      iped = cfgIped cfg
+      pasta = cfgPastaDemandas cfg </> nome
       arquivoLog = ambDirLogs amb </> ("demanda-" <> show (unDemandaId did) <> ".log")
+      anotar texto = registrar "Execução" ("Demanda " <> exibirDemanda did <> ": " <> texto)
+
       -- Grava em disco antes de enviar, para o resultado sobreviver a uma queda
       -- de conexão (ver módulo 'Pendentes').
       reportar msg = do
         gravarPendente (ambDirPendentes amb) did msg
         enviarSePossivel amb msg
 
+      falhar motivo = do
+        anotar ("falhou: " <> motivo)
+        reportar (DemandaFalhou did motivo)
+
+      etapa e = do
+        anotar ("etapa " <> T.pack (show e))
+        enviarSePossivel amb (AtualizacaoEtapa did e)
+
+      rodar rotulo programa diretorio extras = do
+        anotar (rotulo <> ": executando " <> T.pack (unwords (progExecutavel programa : progArgumentos programa <> extras)))
+        codigo <- rodarComLog rotulo programa diretorio extras arquivoLog did
+        case codigo of
+          ExitSuccess -> do
+            anotar (rotulo <> ": terminou com sucesso.")
+            pure (Right ())
+          ExitFailure c -> do
+            final <- finalDoLog arquivoLog
+            pure $ Left $ rotulo <> " terminou com o código " <> T.pack (show c)
+              <> " (log em " <> T.pack arquivoLog <> ")"
+              <> (if T.null final then "" else ". Últimas linhas: " <> final)
+
   -- O 'finally' garante a volta a Livre em qualquer saída, inclusive exceções
   -- assíncronas (ex.: killThread), para o worker nunca ficar preso em Ocupada.
   (`EX.finally` atomically (writeTVar (ambEstado amb) Livre)) $ do
-    registrar "Execução" $ "Demanda " <> exibirDemanda did <> ": executando "
-      <> T.pack (unwords (executavel : argumentos)) <> " (saída em " <> T.pack arquivoLog <> ")"
+    anotar ("pasta " <> T.pack pasta <> ", log em " <> T.pack arquivoLog)
 
-    -- Exceções ao lançar o processo (ex.: executável removido depois da
+    -- Exceções (ex.: config.ini bloqueado, executável removido depois da
     -- inicialização) são capturadas e viram falha.
-    resultado <- tentar (rodarComLog executavel argumentos arquivoLog demanda)
+    resultado <- tentar $
+      prepararPasta pasta >>? \() ->
+      configurarScriptPA pa pasta >>? \nomeUfdr -> do
+        anotar ("config.ini ajustado: SaveTo = " <> T.pack pasta <> ", ReportSubDir = " <> T.pack subdirPA)
+        etapa ExecutandoPA
+        rodar "Physical Analyzer" pa (takeDirectory (progExecutavel pa)) [] >>? \() ->
+          localizarUfdr pasta nomeUfdr >>? \ufdr -> do
+            anotar ("UFDR gerado: " <> T.pack ufdr)
+            etapa ExecutandoIPED
+            rodar "IPED" iped pasta ["-d", ufdr, "-o", pasta </> subdirIPED]
 
     case resultado of
-      Left e -> do
-        let motivo = "Falha ao executar " <> T.pack executavel <> ": " <> T.pack (show e)
-        registrar "Execução" motivo
-        reportar (DemandaFalhou did motivo)
+      Left e -> falhar ("Erro inesperado na execução: " <> T.pack (show e))
+      Right (Left motivo) -> falhar motivo
+      Right (Right ()) -> do
+        anotar "processamento concluído."
+        reportar (DemandaConcluida did (CaminhoCompartilhado (T.pack pasta)))
 
-      Right ExitSuccess -> do
-        registrar "Execução" $ "Demanda " <> exibirDemanda did <> ": programa terminou com sucesso."
-        -- Provisório: o caminho real da saída virá do modelo de pastas compartilhadas.
-        let saidaTeste = CaminhoCompartilhado "C:\\Users\\PA\\Desktop\\PA_Auto\\saida_teste"
-        reportar (DemandaConcluida did saidaTeste)
+-- | Encadeia passos que podem falhar com um motivo: o segundo só roda se o
+-- primeiro tiver sucesso.
+(>>?) :: IO (Either e a) -> (a -> IO (Either e b)) -> IO (Either e b)
+m >>? f = m >>= either (pure . Left) f
+infixr 1 >>?
 
-      Right (ExitFailure codigo) -> do
-        final <- finalDoLog arquivoLog
-        let motivo = "O programa terminou com o código " <> T.pack (show codigo)
-              <> " (log em " <> T.pack arquivoLog <> ")"
-              <> (if T.null final then "" else ". Últimas linhas: " <> final)
-        registrar "Execução" $ "Demanda " <> exibirDemanda did <> ": " <> motivo
-        reportar (DemandaFalhou did motivo)
+-- | Ex.: demanda-12_20261130-101500, com a data de criação no horário local. A
+-- data torna o nome único mesmo se os ids recomeçarem (banco recriado), e é
+-- sempre a mesma para a demanda.
+nomeDaPasta :: Demanda -> IO FilePath
+nomeDaPasta demanda = do
+  let criada = demandaCriadaEm demanda
+  fuso <- getTimeZone criada
+  pure $ "demanda-" <> show (unDemandaId (demandaId demanda))
+    <> "_" <> formatTime defaultTimeLocale "%Y%m%d-%H%M%S" (utcToLocalTime fuso criada)
 
--- | Roda o programa com as saídas padrão e de erro gravadas no arquivo de log
--- (acrescentando, se a demanda já tiver sido executada antes nesta máquina).
--- A entrada padrão é fechada: um "pause" no .bat não trava a execução.
-rodarComLog :: FilePath -> [String] -> FilePath -> Demanda -> IO ExitCode
-rodarComLog executavel argumentos arquivoLog demanda = do
+-- | Cria a pasta da demanda. Uma pasta que já tenha conteúdo não é usada, para
+-- nunca gravar por cima de um processamento anterior.
+prepararPasta :: FilePath -> IO (Either Text ())
+prepararPasta pasta = do
+  existe <- doesDirectoryExist pasta
+  conteudo <- if existe then listDirectory pasta else [] <$ createDirectoryIfMissing True pasta
+  pure $ if null conteudo
+    then Right ()
+    else Left ("a pasta da demanda já existe e não está vazia: " <> T.pack pasta)
+
+-- | Aponta a saída do script do Physical Analyzer para a pasta da demanda e
+-- devolve o nome configurado do relatório UFDR (campo FileName).
+configurarScriptPA :: Programa -> FilePath -> IO (Either Text (Maybe Text))
+configurarScriptPA pa pasta = do
+  let ini = caminhoConfigIni (progExecutavel pa)
+  arquivo <- lerIni ini
+  case ajustarConfigIni pasta arquivo of
+    Left e -> pure (Left (T.pack ini <> ": " <> e))
+    Right ajustado -> do
+      gravarIni ini ajustado
+      pure (Right (nomeDoArquivoUfdr ajustado))
+
+-- | Procura o UFDR gerado: primeiro onde o config.ini indica
+-- (2_Processados_Cellebrite\<FileName>.ufdr); se não estiver lá, qualquer .ufdr
+-- dentro da pasta da demanda, desde que seja um só.
+localizarUfdr :: FilePath -> Maybe Text -> IO (Either Text FilePath)
+localizarUfdr pasta mNome = do
+  let esperado = (\n -> pasta </> subdirPA </> comExtensaoUfdr (T.unpack n)) <$> mNome
+  achouEsperado <- maybe (pure False) doesFileExist esperado
+  case esperado of
+    Just caminho | achouEsperado -> pure (Right caminho)
+    _ -> do
+      encontrados <- arquivosUfdr pasta
+      pure $ case encontrados of
+        [unico] -> Right unico
+        [] -> Left ("o Physical Analyzer terminou, mas nenhum arquivo .ufdr foi encontrado em " <> T.pack pasta)
+        varios -> Left ("mais de um arquivo .ufdr foi encontrado em " <> T.pack pasta <> ": "
+                         <> T.intercalate ", " (map T.pack varios))
+  where
+    comExtensaoUfdr n = if ehUfdr n then n else n <> ".ufdr"
+
+ehUfdr :: FilePath -> Bool
+ehUfdr caminho = map toLower (takeExtension caminho) == ".ufdr"
+
+arquivosUfdr :: FilePath -> IO [FilePath]
+arquivosUfdr dir = do
+  nomes <- listDirectory dir
+  concat <$> forM nomes (\nome -> do
+    let caminho = dir </> nome
+    ehPasta <- doesDirectoryExist caminho
+    if ehPasta then arquivosUfdr caminho else pure [caminho | ehUfdr caminho])
+
+-- | Roda o programa com as saídas padrão e de erro gravadas no fim do log da
+-- demanda. A entrada padrão é fechada: um "pause" num .bat não trava a execução.
+rodarComLog :: Text -> Programa -> FilePath -> [String] -> FilePath -> DemandaId -> IO ExitCode
+rodarComLog rotulo programa diretorio extras arquivoLog did = do
+  let executavel = progExecutavel programa
+      argumentos = progArgumentos programa <> extras
   agora <- getZonedTime
   h <- openFile arquivoLog AppendMode
   hSetEncoding h utf8
-  TIO.hPutStrLn h $ "=== Demanda " <> exibirDemanda (demandaId demanda) <> " iniciada em "
+  TIO.hPutStrLn h $ "=== Demanda " <> exibirDemanda did <> " | " <> rotulo <> " iniciado em "
     <> T.pack (formatTime defaultTimeLocale "%Y-%m-%d %H:%M:%S" agora)
     <> " | " <> T.pack (unwords (executavel : argumentos))
   hFlush h
   let processo = (proc executavel argumentos)
-        { cwd = Just (takeDirectory executavel)
+        { cwd = Just diretorio
         , std_in = CreatePipe
         , std_out = UseHandle h
         , std_err = UseHandle h
         }
   -- 'withCreateProcess' fecha o handle do log e garante que o processo não
   -- fica órfão se esta thread for interrompida.
-  withCreateProcess processo $ \mEntrada _ _ ph -> do
-    mapM_ hClose mEntrada
-    waitForProcess ph
+  (withCreateProcess processo $ \mEntrada _ _ ph -> do
+      mapM_ hClose mEntrada
+      waitForProcess ph)
+    `EX.onException` hClose h
 
--- | Últimas linhas do log, para incluir no motivo de uma falha. A saída de um
--- .bat costuma vir na página de código do console, não em UTF-8; bytes
--- inválidos são substituídos em vez de causar erro.
+-- | Últimas linhas do log, para incluir no motivo de uma falha. Só o fim do
+-- arquivo é lido (o log do IPED pode ser grande). A saída dos programas costuma
+-- vir na página de código do console, não em UTF-8; bytes inválidos são
+-- substituídos em vez de causar erro.
 finalDoLog :: FilePath -> IO Text
 finalDoLog arquivoLog = do
-  r <- tentar (BS.readFile arquivoLog)
+  r <- tentar $ withBinaryFile arquivoLog ReadMode $ \h -> do
+    tamanho <- hFileSize h
+    let lidos = min tamanho 16384
+    hSeek h AbsoluteSeek (tamanho - lidos)
+    BS.hGet h (fromIntegral lidos)
   pure $ case r of
     Left _ -> ""
     Right bytes ->
-      let linhas = filter (not . T.null) . map T.strip . T.lines
+      -- Sem as linhas de cabeçalho que o próprio worker escreve no log
+      let linhas = filter (\l -> not (T.null l) && not ("=== Demanda" `T.isPrefixOf` l))
+                 . map T.strip . T.lines
                  $ TE.decodeUtf8With TEE.lenientDecode bytes
-          ultimas = T.intercalate " | " (lastN 5 linhas)
+          ultimas = T.intercalate " | " (drop (length linhas - 5) linhas)
       in if T.length ultimas > 600 then "..." <> T.takeEnd 600 ultimas else ultimas
-  where
-    lastN n xs = drop (length xs - n) xs

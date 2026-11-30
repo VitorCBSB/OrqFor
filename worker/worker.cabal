@@ -9,9 +9,11 @@ executable worker
     hs-source-dirs: app, src
     other-modules:
         Ambiente
+        ConfigIni
         ConfigWorker
         Execucao
         Pendentes
+        ScriptPA
         Sessao
         SessaoGrafica
     default-language: GHC2024

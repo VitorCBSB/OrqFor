@@ -39,9 +39,11 @@ main = do
     Left erro -> do
       registrar "Configuração" erro
       exitFailure
-  registrar "Configuração" $ "Lida de " <> T.pack caminhoConfig <> case cfgResolucao cfg of
-    Just (Resolucao l a) -> "; resolução exigida: " <> T.pack (show l) <> "x" <> T.pack (show a)
-    Nothing -> "; resolução não verificada (campo \"resolucao\" ausente)"
+  registrar "Configuração" $ "Lida de " <> T.pack caminhoConfig
+    <> "; pasta das demandas: " <> T.pack (cfgPastaDemandas cfg)
+    <> case cfgResolucao cfg of
+         Just (Resolucao l a) -> "; resolução exigida: " <> T.pack (show l) <> "x" <> T.pack (show a)
+         Nothing -> "; resolução não verificada (campo \"resolucao\" ausente)"
 
   let dirPendentes = dirExecutavel </> "resultados-pendentes"
       dirLogs = dirExecutavel </> "logs-execucao"

@@ -7,6 +7,7 @@
 -- módulo "Configuracao" do projeto shared.
 module ConfigWorker
   ( ConfigWorker (..)
+  , Programa (..)
   , Resolucao (..)
   , carregarConfig
   ) where
@@ -17,9 +18,12 @@ import Data.Char (toLower)
 import Data.Text (Text)
 import qualified Data.Text as T
 import GHC.Generics (Generic)
-import System.Directory (doesFileExist)
+import System.Directory (doesDirectoryExist, doesFileExist)
+import System.FilePath ((</>))
 
+import ConfigIni (lerIni)
 import Domain.Types (WorkerId (..))
+import ScriptPA (ajustarConfigIni, caminhoConfigIni)
 import Util (tentar)
 
 -- | Exemplo de arquivo (worker.json):
@@ -27,24 +31,34 @@ import Util (tentar)
 -- > {
 -- >   "orquestrador": "10.0.0.5",
 -- >   "workerId": "WIN-WORKER-01",
--- >   "executavel": "C:\\Users\\PA\\Desktop\\PA_Auto\\run_ahk.bat",
--- >   "argumentos": [],
+-- >   "pa":   { "executavel": "C:\\Users\\PA\\Desktop\\PA_Auto\\run_ahk.bat", "argumentos": [] },
+-- >   "iped": { "executavel": "C:\\IPED\\iped.exe", "argumentos": [] },
+-- >   "pastaDemandas": "D:\\Demandas",
 -- >   "resolucao": { "largura": 1920, "altura": 1080 }
 -- > }
 data ConfigWorker = ConfigWorker
-  { cfgOrquestrador :: String
+  { cfgOrquestrador  :: String
     -- ^ Endereço (IP ou nome) da máquina do orquestrador
-  , cfgWorkerId     :: WorkerId
+  , cfgWorkerId      :: WorkerId
     -- ^ Precisa estar cadastrado e ativo na tabela workers do orquestrador
-  , cfgExecutavel   :: FilePath
-    -- ^ Programa executado para cada demanda (ex.: um .bat que chama o
-    -- AutoHotkey, ou o próprio AutoHotkey64.exe). Roda na pasta em que está.
-  , cfgArgumentos   :: [String]
-    -- ^ Argumentos passados ao programa (ex.: o caminho de um script .ahk)
-  , cfgResolucao    :: Maybe Resolucao
+  , cfgPa            :: Programa
+    -- ^ Programa que roda o script do Physical Analyzer (ex.: run_ahk.bat). O
+    -- config.ini do script precisa estar na mesma pasta. Roda nessa pasta.
+  , cfgIped          :: Programa
+    -- ^ Programa do IPED (ex.: iped.exe, ou java com "-jar" e o iped.jar nos
+    -- argumentos). O worker acrescenta "-d <ufdr> -o <saída>".
+  , cfgPastaDemandas :: FilePath
+    -- ^ Pasta em que cada demanda ganha uma subpasta com os resultados
+  , cfgResolucao     :: Maybe Resolucao
     -- ^ Resolução de tela exigida pelo script. Com outra resolução, o worker se
     -- declara indisponível e não recebe demandas. Opcional: sem o campo, a
     -- resolução não é verificada.
+  } deriving (Show, Generic)
+
+data Programa = Programa
+  { progExecutavel :: FilePath
+  , progArgumentos :: [String]
+    -- ^ Argumentos fixos, antes dos que o worker acrescenta
   } deriving (Show, Generic)
 
 data Resolucao = Resolucao
@@ -52,26 +66,33 @@ data Resolucao = Resolucao
   , altura  :: Int
   } deriving (Show, Eq, Generic)
 
-instance Aeson.FromJSON Resolucao where
-  parseJSON = Aeson.genericParseJSON Aeson.defaultOptions { Aeson.rejectUnknownFields = True }
+-- | Campos do JSON: nome do campo sem o prefixo (ex.: cfgWorkerId -> workerId).
+-- Campos desconhecidos são recusados, para que um erro de digitação não passe
+-- despercebido.
+opcoesJson :: String -> Aeson.Options
+opcoesJson prefixo = Aeson.defaultOptions
+  { Aeson.fieldLabelModifier = minusculaInicial . drop (length prefixo)
+  , Aeson.rejectUnknownFields = True
+  }
+  where
+    minusculaInicial (c : cs) = toLower c : cs
+    minusculaInicial [] = []
 
--- | Os campos do JSON são os nomes do record sem o prefixo "cfg"
--- (ex.: cfgWorkerId -> workerId). Campos desconhecidos são recusados, para que
--- um erro de digitação não passe despercebido.
 instance Aeson.FromJSON ConfigWorker where
-  parseJSON = Aeson.genericParseJSON Aeson.defaultOptions
-    { Aeson.fieldLabelModifier = minusculaInicial . drop (length ("cfg" :: String))
-    , Aeson.rejectUnknownFields = True
-    }
-    where
-      minusculaInicial (c : cs) = toLower c : cs
-      minusculaInicial [] = []
+  parseJSON = Aeson.genericParseJSON (opcoesJson "cfg")
+
+instance Aeson.FromJSON Programa where
+  parseJSON = Aeson.genericParseJSON (opcoesJson "prog")
+
+instance Aeson.FromJSON Resolucao where
+  parseJSON = Aeson.genericParseJSON (opcoesJson "")
 
 -- | Lê e valida o arquivo de configuração. Em caso de problema, devolve uma
 -- mensagem que explica o que corrigir.
 --
--- O executável precisa existir: sem ele o worker aceitaria cada demanda e
--- falharia na hora, esvaziando a fila para ERRO.
+-- Tudo o que cada demanda vai precisar é verificado aqui: um problema que só
+-- aparecesse na execução faria o worker aceitar e falhar cada demanda,
+-- esvaziando a fila para ERRO.
 carregarConfig :: FilePath -> IO (Either Text ConfigWorker)
 carregarConfig caminho = do
   conteudo <- tentar (BL.readFile caminho)
@@ -89,7 +110,12 @@ carregarConfig caminho = do
       | otherwise = bytes
 
     validar cfg = do
-      executavelExiste <- doesFileExist (cfgExecutavel cfg)
+      let pa = progExecutavel (cfgPa cfg)
+          iped = progExecutavel (cfgIped cfg)
+      paExiste <- doesFileExist pa
+      ipedExiste <- doesFileExist iped
+      pastaExiste <- doesDirectoryExist (cfgPastaDemandas cfg)
+      problemasIni <- if paExiste then verificarConfigIni cfg else pure []
       let vazios = [ campo | (campo, valor) <- [ ("orquestrador", T.pack (cfgOrquestrador cfg))
                                                 , ("workerId", unWorkerId (cfgWorkerId cfg)) ]
                            , T.null (T.strip valor) ]
@@ -97,10 +123,29 @@ carregarConfig caminho = do
             Just (Resolucao l a) | l <= 0 || a <= 0 -> True
             _ -> False
           problemas = [ "o campo \"" <> campo <> "\" está vazio" | campo <- vazios ]
-                   <> [ "o arquivo do campo \"executavel\" não existe: " <> T.pack (cfgExecutavel cfg)
-                      | not executavelExiste ]
+                   <> [ "o executável do campo \"pa\" não existe: " <> T.pack pa | not paExiste ]
+                   <> [ "o executável do campo \"iped\" não existe: " <> T.pack iped | not ipedExiste ]
+                   <> [ "a pasta do campo \"pastaDemandas\" não existe: " <> T.pack (cfgPastaDemandas cfg)
+                      | not pastaExiste ]
+                   <> problemasIni
                    <> [ "a largura e a altura do campo \"resolucao\" precisam ser maiores que zero"
                       | resolucaoInvalida ]
       pure $ if null problemas
         then Right cfg
         else Left $ "Configuração em " <> T.pack caminho <> ": " <> T.intercalate "; " problemas <> "."
+
+-- | Confere que o config.ini do script existe e que o worker conseguirá ajustá-lo
+-- para as demandas (simula o ajuste, sem gravar).
+verificarConfigIni :: ConfigWorker -> IO [Text]
+verificarConfigIni cfg = do
+  let ini = caminhoConfigIni (progExecutavel (cfgPa cfg))
+  existe <- doesFileExist ini
+  if not existe
+    then pure [ "o config.ini do script do Physical Analyzer não existe: " <> T.pack ini ]
+    else do
+      r <- tentar (lerIni ini)
+      pure $ case r of
+        Left e -> [ "não foi possível ler " <> T.pack ini <> ": " <> T.pack (show e) ]
+        Right arquivo -> case ajustarConfigIni (cfgPastaDemandas cfg </> "demanda") arquivo of
+          Left e -> [ T.pack ini <> ": " <> e ]
+          Right _ -> []
