@@ -26,7 +26,7 @@ import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Encoding.Error as TEE
 import qualified Data.Text.IO as TIO
 import Data.Time (defaultTimeLocale, formatTime, getTimeZone, getZonedTime, utcToLocalTime)
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeDirectory)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, takeExtension, (</>))
 import System.IO
@@ -64,11 +64,21 @@ executarDemanda amb demanda = do
         anotar ("falhou: " <> motivo)
         reportar (DemandaFalhou did motivo)
 
+      -- Problema da máquina, não da demanda: ela volta para a fila e o worker
+      -- fica indisponível por um tempo (ver 'pausarPorProblemaDeAmbiente').
+      recusar motivo = do
+        anotar ("devolvida à fila por problema de ambiente: " <> motivo)
+        removerSeVazia pasta
+        pausarPorProblemaDeAmbiente amb motivo
+        reportar (DemandaRecusada did motivo)
+
       etapa e = do
         anotar ("etapa " <> T.pack (show e))
         enviarSePossivel amb (AtualizacaoEtapa did e)
 
-      rodar rotulo programa diretorio extras = do
+      -- 'codigoRecusa': código de saída que indica problema de ambiente, se o
+      -- programa tiver um
+      rodar rotulo programa diretorio extras codigoRecusa = do
         anotar (rotulo <> ": executando " <> T.pack (unwords (progExecutavel programa : progArgumentos programa <> extras)))
         codigo <- rodarComLog rotulo programa diretorio extras arquivoLog did
         case codigo of
@@ -77,9 +87,11 @@ executarDemanda amb demanda = do
             pure (Right ())
           ExitFailure c -> do
             final <- finalDoLog arquivoLog
-            pure $ Left $ rotulo <> " terminou com o código " <> T.pack (show c)
-              <> " (log em " <> T.pack arquivoLog <> ")"
-              <> (if T.null final then "" else ". Últimas linhas: " <> final)
+            let detalhes = " (log em " <> T.pack arquivoLog <> ")"
+                  <> (if T.null final then "" else ". Últimas linhas: " <> final)
+            pure $ Left $ if Just c == codigoRecusa
+              then Recusa (rotulo <> " informou um problema de ambiente (código " <> T.pack (show c) <> ")" <> detalhes)
+              else Falha (rotulo <> " terminou com o código " <> T.pack (show c) <> detalhes)
 
   -- O 'finally' garante a volta a Livre em qualquer saída, inclusive exceções
   -- assíncronas (ex.: killThread), para o worker nunca ficar preso em Ocupada.
@@ -89,23 +101,44 @@ executarDemanda amb demanda = do
     -- Exceções (ex.: config.ini bloqueado, executável removido depois da
     -- inicialização) são capturadas e viram falha.
     resultado <- tentar $
-      prepararPasta pasta >>? \() ->
-      configurarScriptPA pa pasta >>? \nomeUfdr -> do
+      comoFalha (prepararPasta pasta) >>? \() ->
+      comoFalha (configurarScriptPA pa pasta) >>? \nomeUfdr -> do
         anotar ("config.ini ajustado: SaveTo = " <> T.pack pasta <> ", ReportSubDir = " <> T.pack subpastaProcessadosPA)
         etapa ExecutandoPA
-        rodar "Physical Analyzer" pa (takeDirectory (progExecutavel pa)) [] >>? \() ->
-          localizarUfdr pasta nomeUfdr >>? \ufdr -> do
+        rodar "Physical Analyzer" pa (takeDirectory (progExecutavel pa)) [] (Just codigoSaidaProblemaAmbiente) >>? \() ->
+          comoFalha (localizarUfdr pasta nomeUfdr) >>? \ufdr -> do
             anotar ("UFDR gerado: " <> T.pack ufdr)
             etapa ExecutandoIPED
-            rodar "IPED" iped pasta ["-d", ufdr, "-o", pasta </> subpastaProcessadosIPED]
+            rodar "IPED" iped pasta ["-d", ufdr, "-o", pasta </> subpastaProcessadosIPED] Nothing
 
     case resultado of
       Left e -> falhar ("Erro inesperado na execução: " <> T.pack (show e))
-      Right (Left motivo) -> falhar motivo
+      Right (Left (Falha motivo)) -> falhar motivo
+      Right (Left (Recusa motivo)) -> recusar motivo
       Right (Right ()) -> do
         anotar "processamento concluído."
         -- Relativo à pasta de demandas: o orquestrador o resolve com a raiz dele
         reportar (DemandaConcluida did (CaminhoCompartilhado (T.pack nome)))
+
+-- | Por que a execução parou antes do fim.
+data Desfecho
+  = Falha Text   -- ^ a demanda falhou: vai para ERRO
+  | Recusa Text  -- ^ problema da máquina: a demanda volta para a fila
+
+comoFalha :: IO (Either Text a) -> IO (Either Desfecho a)
+comoFalha = fmap (either (Left . Falha) Right)
+
+-- | Remove a pasta da demanda se ela estiver vazia, para que a próxima
+-- tentativa (talvez em outro worker) não a encontre já existente.
+removerSeVazia :: FilePath -> IO ()
+removerSeVazia pasta = do
+  r <- tentar $ do
+    existe <- doesDirectoryExist pasta
+    vazia <- if existe then null <$> listDirectory pasta else pure False
+    if vazia then removeDirectory pasta else pure ()
+  case r of
+    Left e -> registrar "Execução" ("não foi possível remover a pasta vazia " <> T.pack pasta <> ": " <> T.pack (show e))
+    Right () -> pure ()
 
 -- | Encadeia passos que podem falhar com um motivo: o segundo só roda se o
 -- primeiro tiver sucesso.

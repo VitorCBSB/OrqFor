@@ -78,5 +78,5 @@ despacharProxima state = do
             Left e -> do
               registrar "Despachante" $ "Falha ao enviar demanda " <> exibirDemanda did
                 <> " para " <> widTexto <> "; devolvendo à fila: " <> T.pack (show e)
-              devolverDemandaParaFilaDB (stDb state) did
+              devolverDemandaParaFilaDB (stDb state) did wid
             Right () -> pure ()

@@ -190,10 +190,12 @@ loopMensagensWorker state wid@(WorkerId widTexto) conn = do
         Right (DemandaRecusada did motivo) -> do
           -- Nada foi executado: a demanda volta para a fila e o worker passa a
           -- constar como indisponível, para não recebê-la de novo.
-          devolverDemandaParaFilaDB (stDb state) did
+          devolverDemandaParaFilaDB (stDb state) did wid
           atomically $ recusarDemandaSTM state wid did motivo
           registrar "WS" $ widTexto <> " recusou a demanda " <> exibirDemanda did
             <> " (devolvida à fila): " <> motivo
+          -- O worker guarda recusas para reenvio, como os resultados
+          confirmarResultado did
 
         Right (DemandaFalhou did motivo) -> do
           agora <- getCurrentTime

@@ -319,13 +319,18 @@ atribuirDemandaWorkerDB pool did wid agora = withDB pool $ \conn ->
     "UPDATE demandas SET worker_id = ?, estado_id = ?, iniciada_em = ? WHERE id = ?;"
     (wid, EstadoInicializando, agora, did)
 
--- | Desfaz a atribuição de uma demanda que não chegou ao worker, devolvendo-a
--- para NA_FILA. Só age se ela ainda estiver em INICIALIZANDO.
-devolverDemandaParaFilaDB :: DBPool -> DemandaId -> IO ()
-devolverDemandaParaFilaDB pool did = withDB pool $ \conn ->
+-- | Desfaz a atribuição de uma demanda que não foi executada (o envio ao worker
+-- falhou, ou o worker a recusou), devolvendo-a para NA_FILA. Só age se ela
+-- ainda estiver em execução e atribuída a esse worker: assim uma recusa
+-- reenviada depois de uma reconexão não tira a demanda de outro worker que já
+-- a tenha recebido, nem desfaz um resultado.
+devolverDemandaParaFilaDB :: DBPool -> DemandaId -> WorkerId -> IO ()
+devolverDemandaParaFilaDB pool did wid = withDB pool $ \conn -> do
+  let (condicao, parametrosEstado) = estadoEm "estado_id" estadosEmExecucao
   execute conn
-    "UPDATE demandas SET worker_id = NULL, estado_id = ?, iniciada_em = NULL WHERE id = ? AND estado_id = ?;"
-    (EstadoNaFila, did, EstadoInicializando)
+    ( "UPDATE demandas SET worker_id = NULL, estado_id = ?, iniciada_em = NULL \
+      \WHERE id = ? AND worker_id = ? AND " <> condicao <> ";" )
+    ([toField EstadoNaFila, toField did, toField wid] <> parametrosEstado)
 
 -- | Demanda em execução com o worker atribuído e o último heartbeat desse worker.
 data DemandaEmExecucao = DemandaEmExecucao

@@ -7,6 +7,7 @@ module Ambiente
   , ambWorkerId
   , comTravaDeEstado
   , atualizarSituacaoSessao
+  , pausarPorProblemaDeAmbiente
   , estadoParaInformar
   , enviarSePossivel
   ) where
@@ -14,8 +15,12 @@ module Ambiente
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.STM (TVar, newTVarIO, readTVarIO)
 import qualified Data.Aeson as Aeson
-import Data.IORef (IORef, atomicModifyIORef', newIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
+import Data.Text (Text)
 import qualified Data.Text as T
+import Data.Time
+  ( NominalDiffTime, UTCTime, addUTCTime, defaultTimeLocale, formatTime, getCurrentTime
+  , getTimeZone, utcToLocalTime )
 import qualified Network.WebSockets as WS
 
 import ConfigWorker (ConfigWorker (..), Resolucao (..))
@@ -40,12 +45,29 @@ data Ambiente = Ambiente
     -- ^ Ver 'comTravaDeEstado'.
   , ambUltimaSessao :: IORef (Maybe SituacaoSessao)
     -- ^ Última situação da sessão gráfica, para registrar só as mudanças.
+  , ambPausa :: IORef (Maybe (UTCTime, Text))
+    -- ^ Ver 'pausarPorProblemaDeAmbiente'.
   }
 
 -- | Ambiente inicial: worker Livre e sem conexão.
 novoAmbiente :: ConfigWorker -> FilePath -> FilePath -> IO Ambiente
 novoAmbiente cfg dirPendentes dirLogs =
-  Ambiente cfg dirPendentes dirLogs <$> newTVarIO Livre <*> newTVarIO Nothing <*> newMVar () <*> newIORef Nothing
+  Ambiente cfg dirPendentes dirLogs <$> newTVarIO Livre <*> newTVarIO Nothing <*> newMVar ()
+    <*> newIORef Nothing <*> newIORef Nothing
+
+-- | Por quanto tempo o worker fica indisponível depois de o script informar um
+-- problema de ambiente.
+duracaoPausa :: NominalDiffTime
+duracaoPausa = 5 * 60
+
+-- | Deixa o worker indisponível por 'duracaoPausa', com o motivo informado pelo
+-- script. Sem isso, um problema que o próprio worker não detecta (ex.: uma
+-- verificação que só o script faz) faria a demanda ser despachada e recusada
+-- de novo a cada heartbeat.
+pausarPorProblemaDeAmbiente :: Ambiente -> Text -> IO ()
+pausarPorProblemaDeAmbiente amb motivo = do
+  agora <- getCurrentTime
+  writeIORef (ambPausa amb) (Just (addUTCTime duracaoPausa agora, motivo))
 
 ambWorkerId :: Ambiente -> WorkerId
 ambWorkerId = cfgWorkerId . ambConfig
@@ -68,7 +90,15 @@ atualizarSituacaoSessao amb = do
         { reqResolucao = (\r -> (largura r, altura r)) <$> cfgResolucao cfg
         , reqEscala = cfgEscala cfg
         }
-  atual <- verificarSessaoGrafica requisitos
+  agora <- getCurrentTime
+  pausa <- readIORef (ambPausa amb)
+  atual <- case pausa of
+    Just (ate, motivo) | agora < ate -> do
+      fuso <- getTimeZone ate
+      pure $ SessaoInutilizavel $
+        motivo <> "; nova tentativa a partir das "
+          <> T.pack (formatTime defaultTimeLocale "%H:%M:%S" (utcToLocalTime fuso ate))
+    _ -> verificarSessaoGrafica requisitos
   anterior <- atomicModifyIORef' (ambUltimaSessao amb) (\a -> (Just atual, a))
   if anterior == Just atual
     then pure ()

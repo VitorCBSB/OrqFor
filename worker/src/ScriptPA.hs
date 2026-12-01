@@ -6,6 +6,7 @@ module ScriptPA
   ( caminhoConfigIni
   , ajustarConfigIni
   , nomeDoArquivoUfdr
+  , codigoSaidaProblemaAmbiente
   ) where
 
 import Data.Text (Text)
@@ -19,6 +20,13 @@ import Domain.Pastas (subpastaProcessadosPA)
 -- na mesma pasta.
 caminhoConfigIni :: FilePath -> FilePath
 caminhoConfigIni executavel = takeDirectory executavel </> "config.ini"
+
+-- | Código de saída com que o script indica um problema da máquina, e não da
+-- demanda (ex.: resolução de tela diferente da esperada, no ValidateScreen do
+-- main.ahk). A demanda volta para a fila em vez de ir para ERRO. Precisa ser
+-- igual ao ExitApp usado no script.
+codigoSaidaProblemaAmbiente :: Int
+codigoSaidaProblemaAmbiente = 2
 
 secaoRelatorio :: Text
 secaoRelatorio = "GenerateReport"

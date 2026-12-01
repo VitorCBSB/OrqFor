@@ -32,6 +32,7 @@ arquivoPendente dir (DemandaId did) = dir </> (show did <> ".json")
 demandaDoResultado :: MsgDoWorker -> Maybe DemandaId
 demandaDoResultado (DemandaConcluida did _) = Just did
 demandaDoResultado (DemandaFalhou did _) = Just did
+demandaDoResultado (DemandaRecusada did _) = Just did
 demandaDoResultado _ = Nothing
 
 -- | Grava o resultado em disco. A gravação usa arquivo temporário + renomeação
