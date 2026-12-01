@@ -2,18 +2,20 @@
 
 module Main where
 
+import Control.Monad (unless)
 import qualified Data.Text as T
-import System.Directory (createDirectoryIfMissing)
-import System.Environment (getArgs, getExecutablePath)
+import System.Directory (createDirectoryIfMissing, doesFileExist)
+import System.Environment (getArgs)
 import System.Exit (exitFailure)
-import System.FilePath (takeDirectory, (</>))
+import System.FilePath ((</>))
 import System.IO (BufferMode (LineBuffering), hSetBuffering, hSetEncoding, stderr, stdout, utf8)
 
 import Ambiente (atualizarSituacaoSessao, novoAmbiente)
 import ConfigWorker (ConfigWorker (..), Resolucao (..), carregarConfig)
+import Diretorios (Componente (Worker), Diretorios (..), diretoriosDe)
 import Log (registrar)
-import Sessao (manterConexao)
 import ProcessosFilhos (encerrarFilhosJuntoComOWorker)
+import Sessao (manterConexao)
 import SessaoGrafica (prepararLeituraDaTela)
 
 main :: IO ()
@@ -31,16 +33,22 @@ main = do
     Left motivo -> "AVISO: os programas executados pelo worker podem continuar rodando se ele for \
                    \encerrado à força (" <> motivo <> ")."
 
-  -- Arquivos do worker ficam ao lado do executável (o diretório de trabalho
-  -- de uma tarefa agendada pode ser, por exemplo, C:\Windows\System32).
-  dirExecutavel <- takeDirectory <$> getExecutablePath
+  -- Configuração e dados em %LOCALAPPDATA%\OrquestradorForense\Worker (ver "Diretorios")
+  diretorios <- diretoriosDe Worker
+  let configPadrao = dirConfiguracao diretorios </> "worker.json"
   args <- getArgs
   caminhoConfig <- case args of
-    []  -> pure (dirExecutavel </> "worker.json")
+    []  -> do
+      existe <- doesFileExist configPadrao
+      unless existe $ do
+        registrar "Configuração" $ "Arquivo de configuração não encontrado: " <> T.pack configPadrao
+          <> ". Crie-o a partir de worker.exemplo.json (ou indique outro caminho como argumento do worker.exe)."
+        exitFailure
+      pure configPadrao
     [c] -> pure c
     _ -> do
       putStrLn "Uso: worker.exe [ARQUIVO_DE_CONFIGURACAO]"
-      putStrLn "Sem argumento, lê worker.json na pasta do executável (ver worker.exemplo.json)."
+      putStrLn $ "Sem argumento, lê " <> configPadrao <> " (ver worker.exemplo.json)."
       exitFailure
 
   resultado <- carregarConfig caminhoConfig
@@ -58,9 +66,12 @@ main = do
          Just e -> "; escala exigida: " <> T.pack (show e) <> "%"
          Nothing -> "; escala não verificada (campo \"escala\" ausente)"
 
-  let dirPendentes = dirExecutavel </> "resultados-pendentes"
-      dirLogs = dirExecutavel </> "logs-execucao"
+  let dirPendentes = dirDados diretorios </> "resultados-pendentes"
+      dirLogs = dirDados diretorios </> "logs-execucao"
   mapM_ (createDirectoryIfMissing True) [dirPendentes, dirLogs]
+  registrar "Configuração" $ "Resultados pendentes em " <> T.pack dirPendentes
+    <> "; logs das demandas em " <> T.pack dirLogs
+
   amb <- novoAmbiente cfg dirPendentes dirLogs
   -- Registra já na inicialização se a sessão permite automação, para facilitar
   -- o diagnóstico de uma instalação mesmo sem o orquestrador no ar.

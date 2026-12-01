@@ -10,9 +10,10 @@ library
         Domain.Protocol
         Domain.Pastas
         Configuracao
+        Diretorios
         Util
         Log
     hs-source-dirs: src
     default-language: GHC2024
-    build-depends: base >= 4 && < 5, aeson, bytestring, text, time
+    build-depends: base >= 4 && < 5, aeson, bytestring, directory, filepath, text, time
     ghc-options: -Wall

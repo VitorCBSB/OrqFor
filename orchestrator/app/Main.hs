@@ -16,6 +16,7 @@ import AppState (novoAppState)
 import Configuracao (portaOrquestrador)
 import Database (inicializarBanco)
 import Despachante (loopDespachante)
+import Diretorios (Componente (Orquestrador), Diretorios (..), diretoriosDe)
 import Domain.Protocol (versaoProtocolo)
 import Log (registrar)
 import Reconciliacao (loopVarreduraOrfas)
@@ -29,8 +30,11 @@ main = do
   -- Logs imediatos mesmo quando a saída é redirecionada (arquivo, pipe, journald)
   hSetBuffering stdout LineBuffering
 
+  diretorios <- diretoriosDe Orquestrador
+  let caminhoBanco = dirDados diretorios </> "orquestrador.db"
+  registrar "Orquestrador" $ "Banco de dados: " <> T.pack caminhoBanco
   pool  <- inicializarBanco
-             ("dados" </> "orquestrador.db")
+             caminhoBanco
              ("orchestrator" </> "sql" </> "schema.sql")
   state <- novoAppState pool
 
