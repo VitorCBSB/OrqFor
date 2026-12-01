@@ -13,6 +13,7 @@ import Ambiente (atualizarSituacaoSessao, novoAmbiente)
 import ConfigWorker (ConfigWorker (..), Resolucao (..), carregarConfig)
 import Log (registrar)
 import Sessao (manterConexao)
+import ProcessosFilhos (encerrarFilhosJuntoComOWorker)
 import SessaoGrafica (prepararLeituraDaTela)
 
 main :: IO ()
@@ -23,6 +24,12 @@ main = do
   hSetBuffering stdout LineBuffering
   -- Antes de qualquer leitura da tela (ver 'prepararLeituraDaTela')
   prepararLeituraDaTela
+  -- Antes de executar qualquer programa (ver 'encerrarFilhosJuntoComOWorker')
+  job <- encerrarFilhosJuntoComOWorker
+  registrar "Processos" $ case job of
+    Right () -> "Os programas executados pelo worker serão encerrados junto com ele."
+    Left motivo -> "AVISO: os programas executados pelo worker podem continuar rodando se ele for \
+                   \encerrado à força (" <> motivo <> ")."
 
   -- Arquivos do worker ficam ao lado do executável (o diretório de trabalho
   -- de uma tarefa agendada pode ser, por exemplo, C:\Windows\System32).

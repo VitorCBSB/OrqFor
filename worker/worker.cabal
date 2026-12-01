@@ -13,6 +13,7 @@ executable worker
         ConfigWorker
         Execucao
         Pendentes
+        ProcessosFilhos
         ScriptPA
         Sessao
         SessaoGrafica
