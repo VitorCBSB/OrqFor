@@ -1,12 +1,38 @@
 {-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE StrictData #-}
 
 module Domain.Protocol where
 
 import Data.Aeson (FromJSON, ToJSON)
+import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.KeyMap as KM
+import qualified Data.Aeson.Types as Aeson (parseMaybe)
+import qualified Data.ByteString.Lazy as BL
 import Data.Text (Text)
 import Domain.Types
 import GHC.Generics (Generic)
+
+-- | Versão do protocolo entre orquestrador e workers.
+--
+-- INCREMENTE este número sempre que uma mudança neste módulo (ou nos tipos de
+-- "Domain.Types" usados nas mensagens) tornar o JSON incompatível com a versão
+-- anterior: mensagem nova, campo novo, removido ou renomeado, construtor novo
+-- num tipo enviado etc. Na dúvida, incremente. Depois, recompile e reinstale o
+-- orquestrador e todos os workers: o orquestrador recusa, já no handshake, um
+-- worker de outra versão, com uma mensagem que diz qual dos dois atualizar.
+versaoProtocolo :: Int
+versaoProtocolo = 1
+
+-- | Lê apenas a versão de uma mensagem de handshake, sem decodificá-la
+-- inteira: assim um worker de outra versão, cujo handshake pode ter outro
+-- formato, ainda recebe uma recusa clara. A chave é o nome do campo
+-- 'hwVersaoProtocolo' (os dois precisam continuar iguais).
+versaoDoHandshake :: BL.ByteString -> Maybe Int
+versaoDoHandshake mensagem = do
+  Aeson.Object campos <- Aeson.decode mensagem
+  valor <- KM.lookup "hwVersaoProtocolo" campos
+  Aeson.parseMaybe Aeson.parseJSON valor
 
 -- | Mensagens enviadas: Orquestrador (Linux) -> Worker (Windows)
 data MsgParaWorker
@@ -15,6 +41,9 @@ data MsgParaWorker
   | SolicitarEstado
   | HandshakeAceito 
   | HandshakeRecusado Text
+    -- ^ NÃO mude o formato desta mensagem nem o de 'HandshakeAceito': são as
+    -- respostas que um worker de outra versão precisa entender para saber por
+    -- que foi recusado.
   | ResultadoRegistrado DemandaId
     -- ^ O resultado final ('DemandaConcluida'/'DemandaFalhou') foi gravado no
     -- banco; o worker pode descartar a cópia guardada para reenvio.
@@ -26,7 +55,8 @@ instance FromJSON MsgParaWorker
 -- | Mensagens enviadas: Worker (Windows) -> Orquestrador (Linux)
 data MsgDoWorker
   = HandshakeWorker
-      { hwWorkerId    :: WorkerId
+      { hwVersaoProtocolo :: Int  -- ^ 'versaoProtocolo' do worker
+      , hwWorkerId    :: WorkerId
       , hwEstadoAtual :: EstadoWorker  -- Crucial para recuperação após queda de rede
       , hwResultadosPendentes :: [DemandaId]
         -- ^ Demandas cujo resultado final ainda não foi confirmado pelo

@@ -37,7 +37,8 @@ manterConexao amb = loop esperaInicial
     widTexto = unWorkerId (ambWorkerId amb)
     host = cfgOrquestrador (ambConfig amb)
     loop espera = do
-      registrar "Conexão" $ "Conectando ao orquestrador em " <> T.pack host <> ":" <> T.pack (show portaOrquestrador) <> " como " <> widTexto <> "..."
+      registrar "Conexão" $ "Conectando ao orquestrador em " <> T.pack host <> ":" <> T.pack (show portaOrquestrador)
+        <> " como " <> widTexto <> " (protocolo versão " <> T.pack (show versaoProtocolo) <> ")..."
       r <- tentar (WS.runClient host portaOrquestrador caminhoWebSocket (sessao amb))
       aceito <- case r of
         Right ok -> pure ok
@@ -56,7 +57,7 @@ sessao :: Ambiente -> WS.Connection -> IO Bool
 sessao amb conn = do
   estadoAtual <- estadoParaInformar amb
   pendentes <- listarPendentes (ambDirPendentes amb)
-  WS.sendTextData conn (Aeson.encode (HandshakeWorker (ambWorkerId amb) estadoAtual (map fst pendentes)))
+  WS.sendTextData conn (Aeson.encode (HandshakeWorker versaoProtocolo (ambWorkerId amb) estadoAtual (map fst pendentes)))
   mResposta <- timeout 10000000 (WS.receiveData conn :: IO BL.ByteString)
   case mResposta >>= Aeson.decode of
     Just HandshakeAceito -> do

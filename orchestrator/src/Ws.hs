@@ -59,8 +59,18 @@ aceitarWorker state pending = do
   conn <- WS.acceptRequest pending
   WS.withPingThread conn 30 (pure ()) $ do
     rawMsg <- WS.receiveData conn :: IO BL.ByteString
-    case Aeson.eitherDecode rawMsg of
-      Right (HandshakeWorker wid@(WorkerId widTexto) estadoInicial pendentes) -> do
+    let recusarPorVersao versao = do
+          let motivo = motivoVersaoIncompativel versao
+          registrar "WS" $ "Conexão recusada: " <> motivo <> " Início da mensagem: " <> trechoMensagem rawMsg
+          WS.sendTextData conn (Aeson.encode (HandshakeRecusado motivo))
+          WS.sendClose conn ("Versão do protocolo incompatível" :: T.Text)
+    -- A versão é conferida antes de decodificar o resto: o handshake de outra
+    -- versão pode ter outro formato.
+    case versaoDoHandshake rawMsg of
+     Just v | v /= versaoProtocolo -> recusarPorVersao (Just v)
+     Nothing -> recusarPorVersao Nothing
+     Just _ -> case Aeson.eitherDecode rawMsg of
+      Right (HandshakeWorker _ wid@(WorkerId widTexto) estadoInicial pendentes) -> do
         conhecido <- validarWorkerDB (stDb state) wid
         if not conhecido
           then do
@@ -97,6 +107,21 @@ aceitarWorker state pending = do
         registrar "WS" $ "Handshake inválido: " <> detalhe <> ". Início da mensagem: " <> trechoMensagem rawMsg
         WS.sendTextData conn (Aeson.encode (HandshakeRecusado "Handshake inválido."))
         WS.sendClose conn ("Protocolo inválido" :: T.Text)
+
+-- | Motivo enviado a um worker de outra versão do protocolo (Nothing: o
+-- handshake não informa a versão).
+motivoVersaoIncompativel :: Maybe Int -> T.Text
+motivoVersaoIncompativel versao = case versao of
+  Nothing ->
+    "O handshake não informa a versão do protocolo: o worker é anterior à verificação de \
+    \versão (ou a mensagem é inválida). Atualize o worker; o orquestrador usa a versão "
+      <> exibir versaoProtocolo <> "."
+  Just v ->
+    "Versão do protocolo incompatível: worker na versão " <> exibir v <> ", orquestrador na versão "
+      <> exibir versaoProtocolo <> ". Atualize o "
+      <> (if v < versaoProtocolo then "worker" else "orquestrador") <> "."
+  where
+    exibir = T.pack . show
 
 -- | Recebe e processa mensagens do worker até a conexão cair ou o worker ficar
 -- em silêncio por mais de 'limiteSilencioSegundos' (conexão meio aberta).

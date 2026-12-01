@@ -16,6 +16,7 @@ import AppState (novoAppState)
 import Configuracao (portaOrquestrador)
 import Database (inicializarBanco)
 import Despachante (loopDespachante)
+import Domain.Protocol (versaoProtocolo)
 import Log (registrar)
 import Reconciliacao (loopVarreduraOrfas)
 import Web.Rotas (routes)
@@ -34,6 +35,7 @@ main = do
   state <- novoAppState pool
 
   registrar "Orquestrador" $ "Escutando HTTP e WebSocket em 0.0.0.0:" <> T.pack (show portaOrquestrador)
+    <> " (protocolo versão " <> T.pack (show versaoProtocolo) <> ")"
 
   app <- scottyApp $ routes state
 
