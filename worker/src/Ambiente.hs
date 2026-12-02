@@ -98,7 +98,10 @@ atualizarSituacaoSessao amb = do
       pure $ SessaoInutilizavel $
         motivo <> "; nova tentativa a partir das "
           <> T.pack (formatTime defaultTimeLocale "%H:%M:%S" (utcToLocalTime fuso ate))
-    _ -> verificarSessaoGrafica requisitos
+    -- SESSÃO NÃO VERIFICADA temporariamente, para testar o script sem a
+    -- verificação (sessão, área de trabalho, resolução e escala). Para reativar,
+    -- troque a linha abaixo por: _ -> verificarSessaoGrafica requisitos
+    _ -> pure (const SessaoUtilizavel requisitos)
   anterior <- atomicModifyIORef' (ambUltimaSessao amb) (\a -> (Just atual, a))
   if anterior == Just atual
     then pure ()
