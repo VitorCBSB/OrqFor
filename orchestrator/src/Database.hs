@@ -27,7 +27,6 @@ module Database
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Monad (when)
 import Data.Aeson (eitherDecodeStrict, encode)
-import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.List (sortOn)
 import Data.Maybe (catMaybes)
@@ -42,6 +41,7 @@ import Database.SQLite.Simple.ToField (ToField, toField)
 import Domain.Types
 import EstadoDemanda
 import Filtro (FiltroDemandas (..), Situacao (..))
+import Migracoes (aplicarMigracoes)
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath (takeDirectory)
 
@@ -109,9 +109,10 @@ decodificarConfig = eitherDecodeStrict . encodeUtf8
 withDB :: DBPool -> (Connection -> IO a) -> IO a
 withDB = withMVar
 
--- | Abre o arquivo SQLite, configura PRAGMAs, cria tabelas e popula estados iniciais
-inicializarBanco :: FilePath -> FilePath -> IO DBPool
-inicializarBanco caminhoDB caminhoSchema = do
+-- | Abre o arquivo SQLite, configura PRAGMAs e leva a estrutura à versão atual
+-- (ver "Migracoes")
+inicializarBanco :: FilePath -> IO DBPool
+inicializarBanco caminhoDB = do
   createDirectoryIfMissing True (takeDirectory caminhoDB)
   conn <- open caminhoDB
 
@@ -120,12 +121,12 @@ inicializarBanco caminhoDB caminhoSchema = do
   execute_ conn "PRAGMA foreign_keys = ON;"
   execute_ conn "PRAGMA busy_timeout = 5000;"
 
-  executarArquivoSQL conn caminhoSchema
+  aplicarMigracoes caminhoDB conn
   verificarEstados conn
   newMVar conn
 
 -- | Confere se a tabela @estados_processamento@ corresponde ao mapeamento de
--- "EstadoDemanda". Se não corresponder (ex.: o schema.sql mudou e o código não),
+-- "EstadoDemanda". Se não corresponder (ex.: uma migração mudou os estados e o código não),
 -- a inicialização falha, em vez de o orquestrador gravar estados errados.
 verificarEstados :: Connection -> IO ()
 verificarEstados conn = do
@@ -141,15 +142,6 @@ estadoEm :: Query -> [EstadoDemanda] -> (Query, [SQLData])
 estadoEm coluna estados =
   ( coluna <> " IN (" <> Query (T.intercalate ", " (map (const "?") estados)) <> ")"
   , map toField estados )
-
--- | Lê um arquivo .sql e executa cada instrução separada por ';'
-executarArquivoSQL :: Connection -> FilePath -> IO ()
-executarArquivoSQL conn caminhoSQL = do
-  bytes <- BS.readFile caminhoSQL
-  let conteudo = decodeUtf8 bytes
-      comandos = filter (not . T.null) $ map T.strip (T.splitOn ";" conteudo)
-  withTransaction conn $
-    mapM_ (\cmd -> execute_ conn (Query cmd)) comandos
 
 -- | Insere/atualiza o solicitante e grava a nova demanda na fila
 inserirDemandaDB

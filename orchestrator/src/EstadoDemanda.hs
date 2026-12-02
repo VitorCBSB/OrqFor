@@ -3,7 +3,7 @@
 -- | Estados de uma demanda como gravados no banco (tabela @estados_processamento@).
 --
 -- Este é o único lugar do código Haskell que conhece os ids numéricos dos
--- estados. Eles precisam coincidir com os inseridos em @sql/schema.sql@; a
+-- estados. Eles precisam coincidir com os inseridos em @sql/migracoes@; a
 -- correspondência é verificada na inicialização do banco ('verificarEstados'
 -- em "Database").
 module EstadoDemanda

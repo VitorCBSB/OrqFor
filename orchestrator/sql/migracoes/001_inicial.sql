@@ -1,10 +1,10 @@
-CREATE TABLE IF NOT EXISTS estados_processamento (
+CREATE TABLE estados_processamento (
     id        INTEGER PRIMARY KEY,
     codigo    TEXT NOT NULL UNIQUE,
     descricao TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS usuarios (
+CREATE TABLE usuarios (
     email         TEXT PRIMARY KEY,
     nome          TEXT NOT NULL,
     matricula     TEXT NOT NULL,
@@ -12,14 +12,14 @@ CREATE TABLE IF NOT EXISTS usuarios (
     ultimo_acesso TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS workers (
+CREATE TABLE workers (
     id               TEXT PRIMARY KEY,
     ip_address       TEXT,
     ativa            INTEGER NOT NULL DEFAULT 1,
     ultimo_heartbeat TEXT
 );
 
-CREATE TABLE IF NOT EXISTS demandas (
+CREATE TABLE demandas (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
     usuario_email      TEXT NOT NULL REFERENCES usuarios(email),
     worker_id          TEXT REFERENCES workers(id),
@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS demandas (
     concluida_em       TEXT
 );
 
-INSERT OR IGNORE INTO estados_processamento (id, codigo, descricao) VALUES
+INSERT INTO estados_processamento (id, codigo, descricao) VALUES
     (1, 'NA_FILA',         'Na fila (aguardando máquina)'),
     (2, 'INICIALIZANDO',   'Inicializando ambiente'),
     (3, 'EXECUTANDO_PA',   'Executando PA'),
@@ -44,5 +44,5 @@ INSERT OR IGNORE INTO estados_processamento (id, codigo, descricao) VALUES
     (6, 'ERRO',            'Falha no processamento'),
     (7, 'CANCELADO',       'Cancelado pelo usuário');
 
-INSERT OR IGNORE INTO workers (id, ip_address, ativa) VALUES
+INSERT INTO workers (id, ip_address, ativa) VALUES
     ('WIN-WORKER-01', NULL, 1);

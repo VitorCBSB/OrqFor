@@ -3,6 +3,8 @@ name:          Orchestrator
 version:       0.1.0.0
 author:        Vitor Coimbra
 build-type:    Simple
+-- As migrações são embutidas no executável (ver o módulo Migracoes)
+extra-source-files: sql/migracoes/*.sql
 
 common comum
     default-language: GHC2024
@@ -13,13 +15,15 @@ common comum
 library
     import: comum
     hs-source-dirs: src
-    build-depends: base >= 4 && < 5, shared, aeson, scotty >= 0.20, lucid, text, stm, time, sqlite-simple, directory, filepath, bytestring, containers, websockets, http-types
+    build-depends: base >= 4 && < 5, shared, aeson, scotty >= 0.20, lucid, text, stm, time, sqlite-simple, directory, filepath, bytestring, containers, websockets, http-types, file-embed
     exposed-modules:
         AppState
+        ConfigOrquestrador
         Database
         Despachante
         EstadoDemanda
         Filtro
+        Migracoes
         Reconciliacao
         SituacaoWorker
         Ws
@@ -33,5 +37,5 @@ executable orchestrator
     import: comum
     main-is: Main.hs
     hs-source-dirs: app
-    build-depends: base >= 4 && < 5, Orchestrator, shared, text, filepath, scotty >= 0.20, websockets, warp, wai-websockets
+    build-depends: base >= 4 && < 5, Orchestrator, shared, text, filepath, scotty >= 0.20, websockets, warp, wai-websockets, optparse-applicative
     ghc-options: -threaded

@@ -3,25 +3,42 @@
 module Main where
 
 import Control.Concurrent (forkIO)
+import Control.Exception (SomeException, displayException, fromException)
 import Control.Monad (void)
 import qualified Data.Text as T
 import qualified Network.Wai.Handler.Warp as Warp
 import Network.Wai.Handler.WebSockets (websocketsOr)
 import qualified Network.WebSockets as WS
-import System.FilePath ((</>))
+import Options.Applicative
+import System.Exit (exitFailure)
+import System.IO.Error (ioeGetErrorString, isUserError)
 import System.IO (BufferMode (LineBuffering), hSetBuffering, hSetEncoding, stderr, stdout, utf8)
 import Web.Scotty (scottyApp)
 
 import AppState (novoAppState)
+import ConfigOrquestrador (ConfigOrquestrador (..), OrigemConfig (..), obterConfig)
 import Configuracao (portaOrquestrador)
 import Database (inicializarBanco)
 import Despachante (loopDespachante)
-import Diretorios (Componente (Orquestrador), Diretorios (..), diretoriosDe)
+import Diretorios (Componente (Orquestrador), diretoriosDe)
 import Domain.Protocol (versaoProtocolo)
 import Log (registrar)
 import Reconciliacao (loopVarreduraOrfas)
+import Util (tentar)
 import Web.Rotas (routes)
 import Ws (limiteSilencioSegundos, wsHandler)
+
+newtype Opcoes = Opcoes
+  { optConfig :: Maybe FilePath
+  }
+
+opcoes :: ParserInfo Opcoes
+opcoes = info (parser <**> helper) (fullDesc <> progDesc "Orquestrador do processamento forense.")
+  where
+    parser = Opcoes
+      <$> optional (strOption (long "config" <> metavar "ARQUIVO"
+             <> help "Arquivo de configuração. Sem esta opção, lê orquestrador.json da pasta de \
+                     \configuração do sistema, se existir."))
 
 main :: IO ()
 main = do
@@ -29,13 +46,26 @@ main = do
   hSetEncoding stderr utf8
   -- Logs imediatos mesmo quando a saída é redirecionada (arquivo, pipe, journald)
   hSetBuffering stdout LineBuffering
+  -- Depois das codificações, para que a ajuda (--help) saia com acentos
+  opts <- execParser opcoes
 
   diretorios <- diretoriosDe Orquestrador
-  let caminhoBanco = dirDados diretorios </> "orquestrador.db"
-  registrar "Orquestrador" $ "Banco de dados: " <> T.pack caminhoBanco
-  pool  <- inicializarBanco
-             caminhoBanco
-             ("orchestrator" </> "sql" </> "schema.sql")
+  resultado <- obterConfig diretorios (optConfig opts)
+  cfg <- case resultado of
+    Left erro -> do
+      registrar "Configuração" erro
+      exitFailure
+    Right (cfg, origem) -> do
+      registrar "Configuração" $ case origem of
+        DoArquivo caminho -> "Lida de " <> T.pack caminho
+        PadraoSemArquivo caminho -> "Sem " <> T.pack caminho <> "; usando os valores padrão"
+      pure cfg
+  registrar "Orquestrador" $ "Banco de dados: " <> T.pack (cfgBanco cfg)
+  pool <- tentar (inicializarBanco (cfgBanco cfg)) >>= \case
+    Right pool -> pure pool
+    Left e -> do
+      registrar "Banco" $ T.pack (mensagemDeErro e)
+      exitFailure
   state <- novoAppState pool
 
   registrar "Orquestrador" $ "Escutando HTTP e WebSocket em 0.0.0.0:" <> T.pack (show portaOrquestrador)
@@ -57,3 +87,10 @@ main = do
                  $ Warp.setTimeout (limiteSilencioSegundos + 15) Warp.defaultSettings
   Warp.runSettings configWarp $
     websocketsOr WS.defaultConnectionOptions (wsHandler state) app
+
+-- | Texto da exceção para o log, sem o "user error (...)" que o 'show' acrescenta
+-- às mensagens de 'userError'.
+mensagemDeErro :: SomeException -> String
+mensagemDeErro e = case fromException e of
+  Just erro | isUserError erro -> ioeGetErrorString erro
+  _ -> displayException e
