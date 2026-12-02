@@ -39,7 +39,8 @@ import Domain.Protocol
 import Domain.Types
 import Log (exibirDemanda, registrar)
 import Pendentes (gravarPendente)
-import Domain.Pastas (subpastaProcessadosIPED, subpastaProcessadosPA)
+-- IPED DESATIVADO: para reativar, volte a importar subpastaProcessadosIPED
+import Domain.Pastas (subpastaProcessadosPA)
 import ScriptPA
 import Util (tentar)
 
@@ -49,7 +50,7 @@ executarDemanda amb demanda = do
   let did = demandaId demanda
       cfg = ambConfig amb
       pa = cfgPa cfg
-      iped = cfgIped cfg
+      -- IPED DESATIVADO: iped = cfgIped cfg
       pasta = cfgPastaDemandas cfg </> nome
       arquivoLog = ambDirLogs amb </> ("demanda-" <> show (unDemandaId did) <> ".log")
       anotar texto = registrar "Execução" ("Demanda " <> exibirDemanda did <> ": " <> texto)
@@ -108,8 +109,13 @@ executarDemanda amb demanda = do
         rodar "Physical Analyzer" pa (takeDirectory (progExecutavel pa)) [] (Just codigoSaidaProblemaAmbiente) >>? \() ->
           comoFalha (localizarUfdr pasta nomeUfdr) >>? \ufdr -> do
             anotar ("UFDR gerado: " <> T.pack ufdr)
-            etapa ExecutandoIPED
-            rodar "IPED" iped pasta ["-d", ufdr, "-o", pasta </> subpastaProcessadosIPED] Nothing
+            -- IPED DESATIVADO temporariamente, para testar só o Physical Analyzer.
+            -- Para reativar: descomente as duas linhas abaixo e apague as duas
+            -- seguintes (e os outros trechos marcados com IPED DESATIVADO).
+            -- etapa ExecutandoIPED
+            -- rodar "IPED" iped pasta ["-d", ufdr, "-o", pasta </> subpastaProcessadosIPED] Nothing
+            anotar "IPED desativado temporariamente; etapa pulada."
+            pure (Right ())
 
     case resultado of
       Left e -> falhar ("Erro inesperado na execução: " <> T.pack (show e))

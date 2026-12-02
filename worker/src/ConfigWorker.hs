@@ -115,9 +115,9 @@ carregarConfig caminho = do
 
     validar cfg = do
       let pa = progExecutavel (cfgPa cfg)
-          iped = progExecutavel (cfgIped cfg)
+          -- IPED DESATIVADO: iped = progExecutavel (cfgIped cfg)
       paExiste <- doesFileExist pa
-      ipedExiste <- doesFileExist iped
+      -- IPED DESATIVADO: ipedExiste <- doesFileExist iped
       pastaExiste <- doesDirectoryExist (cfgPastaDemandas cfg)
       problemasIni <- if paExiste then verificarConfigIni cfg else pure []
       let vazios = [ campo | (campo, valor) <- [ ("orquestrador", T.pack (cfgOrquestrador cfg))
@@ -128,7 +128,7 @@ carregarConfig caminho = do
             _ -> False
           problemas = [ "o campo \"" <> campo <> "\" está vazio" | campo <- vazios ]
                    <> [ "o executável do campo \"pa\" não existe: " <> T.pack pa | not paExiste ]
-                   <> [ "o executável do campo \"iped\" não existe: " <> T.pack iped | not ipedExiste ]
+                   -- IPED DESATIVADO: <> [ "o executável do campo \"iped\" não existe: " <> T.pack iped | not ipedExiste ]
                    <> [ "a pasta do campo \"pastaDemandas\" não existe: " <> T.pack (cfgPastaDemandas cfg)
                       | not pastaExiste ]
                    <> problemasIni
