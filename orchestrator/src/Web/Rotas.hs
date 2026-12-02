@@ -5,6 +5,9 @@ module Web.Rotas
   ( routes
   ) where
 
+import Control.Concurrent.STM (atomically)
+import Control.Monad (forM_)
+import qualified Data.ByteString.Lazy as BL
 import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -13,11 +16,13 @@ import Data.Time (getCurrentTime)
 import Lucid (renderText)
 import Network.HTTP.Types.URI (renderSimpleQuery)
 import Web.Scotty
+import Web.Estaticos (ArquivoEstatico (..), arquivosEstaticos)
 import Web.Views.Demandas
+import Web.Views.Workers (fragmentoWorkers)
 import Web.Views.NovaDemanda (paginaNovaDemanda)
 
-import AppState (AppState (..))
-import Database (inserirDemandaDB, listarDemandasDB)
+import AppState (AppState (..), estadosWorkersConectadosSTM)
+import Database (inserirDemandaDB, listarDemandasDB, listarWorkersDB)
 import Domain.Types
 import Filtro
 
@@ -26,7 +31,21 @@ routes state = do
   get "/" $ do
     filtro <- lerFiltro
     resultado <- liftIO $ listarDemandasDB (stDb state) filtro
-    html $ renderText (paginaDemandas filtro resultado)
+    workers <- liftIO dadosWorkers
+    html $ renderText (paginaDemandas filtro resultado workers)
+
+  -- Fragmento do painel das máquinas, atualizado pelo htmx em "/"
+  get "/fragmento-workers" $ do
+    (workers, conectados) <- liftIO dadosWorkers
+    html $ renderText (fragmentoWorkers workers conectados)
+
+  -- CSS e JavaScript embutidos. O nome de cada arquivo tem a versão, então o
+  -- conteúdo de um endereço nunca muda e o navegador pode guardá-lo sem prazo.
+  forM_ arquivosEstaticos $ \arquivo ->
+    get (literal (T.unpack (aeEndereco arquivo))) $ do
+      setHeader "Content-Type" (TL.fromStrict (aeTipo arquivo))
+      setHeader "Cache-Control" "public, max-age=31536000, immutable"
+      raw (BL.fromStrict (aeConteudo arquivo))
 
   -- Fragmento HTML da lista de demandas, consumido pelo htmx em "/" (polling e
   -- barra de filtros). O cabeçalho HX-Replace-Url atualiza o endereço da página
@@ -63,6 +82,9 @@ routes state = do
     agora <- liftIO getCurrentTime
     _ <- liftIO $ inserirDemandaDB (stDb state) solicitante config urgente (SolicitacaoPericial spNum spAno) agora
     redirect "/"
+
+  where
+    dadosWorkers = (,) <$> listarWorkersDB (stDb state) <*> atomically (estadosWorkersConectadosSTM state)
 
 -- | Lê os filtros da URL. Valores ausentes ou desconhecidos viram o padrão.
 lerFiltro :: ActionM FiltroDemandas

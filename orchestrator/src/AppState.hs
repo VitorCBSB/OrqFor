@@ -14,6 +14,7 @@ module AppState
   , recusarDemandaSTM
   , liberarWorkerSTM
   , listarWorkersConectadosSTM
+  , estadosWorkersConectadosSTM
   ) where
 
 import Control.Concurrent.STM
@@ -101,6 +102,11 @@ liberarWorkerSTM st wid did = ajustarSituacao st wid (aoReceberResultado did)
 listarWorkersConectadosSTM :: AppState -> STM [WorkerId]
 listarWorkersConectadosSTM st =
   Map.keys <$> readTVar (stWorkersAtivos st)
+
+-- | Estado de cada worker conectado, para exibição.
+estadosWorkersConectadosSTM :: AppState -> STM (Map WorkerId EstadoWorker)
+estadosWorkersConectadosSTM st =
+  Map.map (swEstado . cwSituacao) <$> readTVar (stWorkersAtivos st)
 
 -- | Aplica uma transição à situação de um worker, se ele estiver conectado.
 ajustarSituacao :: AppState -> WorkerId -> (SituacaoWorker -> SituacaoWorker) -> STM ()

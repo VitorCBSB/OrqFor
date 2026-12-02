@@ -6,22 +6,34 @@ module Web.Views.Demandas
   ) where
 
 import Control.Monad (forM_)
-import Data.Time (UTCTime, defaultTimeLocale, formatTime, minutesToTimeZone, utcToLocalTime)
+import Data.Map.Strict (Map)
 import Data.Text (Text, pack)
 import Lucid
 import Lucid.Base (makeAttribute)
 import Web.Views.Layout
+import Web.Views.Workers (fragmentoWorkers)
 
 import Database
-import Domain.Types (Matricula (..), WorkerId (..))
+import Domain.Types (EstadoWorker, Matricula (..), WorkerId (..))
 import Filtro
 import Log (exibirDemanda)
 
-paginaDemandas :: FiltroDemandas -> (Int, [DemandaResumo]) -> Html ()
-paginaDemandas filtro resultado = layoutBase "Orquestrador PA / IPED" $ do
+paginaDemandas
+  :: FiltroDemandas
+  -> (Int, [DemandaResumo])
+  -> ([WorkerCadastrado], Map WorkerId EstadoWorker)
+  -> Html ()
+paginaDemandas filtro resultado (workers, conectados) = layoutBase "Orquestrador PA / IPED" $ do
   div_ [style_ "display: flex; justify-content: space-between; align-items: center;"] $ do
     h1_ "Fila de Execução"
     a_ [href_ "/nova-demanda", role_ "button"] "+ Nova Demanda"
+  h2_ [style_ "font-size: 1.1rem; margin-bottom: 0.5rem;"] "Máquinas"
+  div_ [ id_ "container-workers"
+       , makeAttribute "hx-get" "/fragmento-workers"
+       , makeAttribute "hx-trigger" "every 5s"
+       , makeAttribute "hx-swap" "innerHTML"
+       ] $
+    fragmentoWorkers workers conectados
 
   barraFiltros filtro
 
@@ -97,12 +109,11 @@ fragmentoListaDemandas _ (total, demandas) = do
           else pure ()
       td_ $ toHtml (drUsuarioNome d <> " (" <> unMatricula (drMatricula d) <> ")")
       td_ $ toHtml ((pack $ show $ drSPNum d) <> "/" <> (pack $ show $ drSPAno d))
-      td_ $ toHtml (drEstadoDesc d)
+      td_ $ do
+        toHtml (drEstadoDesc d)
+        forM_ (drMensagemErro d) $ \mensagem -> do
+          br_ []
+          small_ [style_ corErro] (toHtml mensagem)
       td_ $ toHtml (maybe "-" unWorkerId (drWorkerId d))
       td_ $ toHtml (formatarHoraBrasilia $ drSubmetidaEm d)
 
-formatarHoraBrasilia :: UTCTime -> Text
-formatarHoraBrasilia utc =
-  let fusoBrasilia = minutesToTimeZone (-180) -- GMT-3
-      local = utcToLocalTime fusoBrasilia utc
-  in pack (formatTime defaultTimeLocale "%d/%m/%Y %H:%M" local)

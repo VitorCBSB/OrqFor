@@ -4,7 +4,7 @@ version:       0.1.0.0
 author:        Vitor Coimbra
 build-type:    Simple
 -- As migrações são embutidas no executável (ver o módulo Migracoes)
-extra-source-files: sql/migracoes/*.sql
+extra-source-files: sql/migracoes/*.sql, static/*.css, static/*.js
 
 common comum
     default-language: GHC2024
@@ -28,10 +28,12 @@ library
         Reconciliacao
         SituacaoWorker
         Ws
+        Web.Estaticos
         Web.Rotas
         Web.Views.Layout
         Web.Views.Demandas
         Web.Views.NovaDemanda
+        Web.Views.Workers
 
 -- Só a inicialização: banco, threads e servidor HTTP/WebSocket.
 executable orchestrator
