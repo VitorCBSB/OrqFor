@@ -29,7 +29,7 @@ import Database
   , concluirDemandaDB
   , devolverDemandaParaFilaDB
   , registrarFalhaDemandaDB
-  , validarWorkerDB
+  , buscarCadastroWorkerDB
   )
 import Domain.Protocol
 import Domain.Types
@@ -71,13 +71,15 @@ aceitarWorker state pending = do
      Nothing -> recusarPorVersao Nothing
      Just _ -> case Aeson.eitherDecode rawMsg of
       Right (HandshakeWorker _ wid@(WorkerId widTexto) estadoInicial pendentes) -> do
-        conhecido <- validarWorkerDB (stDb state) wid
-        if not conhecido
-          then do
-            registrar "WS" $ "Conexão recusada para worker desconhecido/inativo: " <> widTexto
-            WS.sendTextData conn (Aeson.encode (HandshakeRecusado "Worker não cadastrado ou inativo no orquestrador."))
+        -- Um worker inativo pode se conectar (para entregar resultados pendentes),
+        -- mas não recebe demandas novas (ver o despachante).
+        cadastro <- buscarCadastroWorkerDB (stDb state) wid
+        case cadastro of
+         Nothing -> do
+            registrar "WS" $ "Conexão recusada para worker não cadastrado: " <> widTexto
+            WS.sendTextData conn (Aeson.encode (HandshakeRecusado "Worker não cadastrado no orquestrador."))
             WS.sendClose conn ("Recusado" :: T.Text)
-          else do
+         Just ativo -> do
             agora <- getCurrentTime
             atualizarHeartbeatWorkerDB (stDb state) wid agora
             -- Precisa ocorrer ANTES de registrar o worker no STM: depois do registro
@@ -92,6 +94,7 @@ aceitarWorker state pending = do
               registrar "WS" $ "Worker " <> widTexto <> " reconectou; encerrando conexão anterior."
               void $ tentar (WS.sendClose antiga ("Substituida por nova conexao" :: T.Text))
             registrar "WS" $ "Worker conectado e autenticado: " <> widTexto <> " | Estado: " <> exibirEstado estadoInicial
+              <> if ativo then "" else " | INATIVO: não receberá demandas novas"
             WS.sendTextData conn (Aeson.encode HandshakeAceito)
 
             -- Mantém a escuta de heartbeats e garante remoção do STM ao desconectar

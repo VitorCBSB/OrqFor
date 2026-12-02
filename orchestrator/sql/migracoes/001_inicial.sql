@@ -43,6 +43,3 @@ INSERT INTO estados_processamento (id, codigo, descricao) VALUES
     (5, 'FINALIZADO',      'Concluído com sucesso'),
     (6, 'ERRO',            'Falha no processamento'),
     (7, 'CANCELADO',       'Cancelado pelo usuário');
-
-INSERT INTO workers (id, ip_address, ativa) VALUES
-    ('WIN-WORKER-01', NULL, 1);

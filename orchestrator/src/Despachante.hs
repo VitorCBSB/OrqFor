@@ -20,6 +20,7 @@ import Database
   , atribuirDemandaWorkerDB
   , buscarProximaDemandaFilaDB
   , devolverDemandaParaFilaDB
+  , listarWorkersAtivosDB
   , registrarFalhaDemandaDB
   )
 import Domain.Protocol (MsgParaWorker (IniciarDemanda))
@@ -27,7 +28,7 @@ import Domain.Types
 import Log (exibirDemanda, registrar)
 import Util (tentar)
 
--- | Procura demandas NA_FILA e envia para o primeiro worker Livre conectado.
+-- | Procura demandas NA_FILA e envia para o primeiro worker livre, conectado e ativo.
 -- Uma falha em qualquer iteração é registrada e o laço continua.
 loopDespachante :: AppState -> IO ()
 loopDespachante state = forever $ do
@@ -55,8 +56,11 @@ despacharProxima state = do
       registrar "Despachante" $ "Demanda " <> exibirDemanda did <> " marcada como erro: " <> motivo
     Just (ProximaDemanda demanda) -> do
       let did = demandaId demanda
+      -- Lido a cada despacho, para que ativar ou desativar um worker pela linha
+      -- de comando valha sem reiniciar o orquestrador
+      ativos <- listarWorkersAtivosDB (stDb state)
       -- Reserva o worker no STM para evitar envio duplo
-      mWorkerLivre <- atomically $ reservarWorkerLivreSTM state did
+      mWorkerLivre <- atomically $ reservarWorkerLivreSTM state ativos did
       case mWorkerLivre of
         Nothing -> pure () -- Nenhum worker livre no momento
         Just (wid@(WorkerId widTexto), conn) -> do

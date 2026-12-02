@@ -6,6 +6,7 @@ import Control.Concurrent (forkIO)
 import Control.Exception (SomeException, displayException, fromException)
 import Control.Monad (void)
 import qualified Data.Text as T
+import qualified Data.Text.IO as TIO
 import qualified Network.Wai.Handler.Warp as Warp
 import Network.Wai.Handler.WebSockets (websocketsOr)
 import qualified Network.WebSockets as WS
@@ -16,9 +17,10 @@ import System.IO (BufferMode (LineBuffering), hSetBuffering, hSetEncoding, stder
 import Web.Scotty (scottyApp)
 
 import AppState (novoAppState)
+import CadastroWorkers (ComandoWorker (..), executarComandoWorker)
 import ConfigOrquestrador (ConfigOrquestrador (..), OrigemConfig (..), obterConfig)
 import Configuracao (portaOrquestrador)
-import Database (inicializarBanco)
+import Database (DBPool, inicializarBanco)
 import Despachante (loopDespachante)
 import Diretorios (Componente (Orquestrador), diretoriosDe)
 import Domain.Protocol (versaoProtocolo)
@@ -28,17 +30,29 @@ import Util (tentar)
 import Web.Rotas (routes)
 import Ws (limiteSilencioSegundos, wsHandler)
 
-newtype Opcoes = Opcoes
-  { optConfig :: Maybe FilePath
+data Opcoes = Opcoes
+  { optConfig  :: Maybe FilePath
+  , optComando :: Maybe ComandoWorker
+    -- ^ Sem comando, inicia o servidor
   }
 
 opcoes :: ParserInfo Opcoes
-opcoes = info (parser <**> helper) (fullDesc <> progDesc "Orquestrador do processamento forense.")
+opcoes = info (parser <**> helper)
+  (fullDesc <> progDesc "Orquestrador do processamento forense. Sem comando, inicia o servidor.")
   where
     parser = Opcoes
       <$> optional (strOption (long "config" <> metavar "ARQUIVO"
              <> help "Arquivo de configuração. Sem esta opção, lê orquestrador.json da pasta de \
                      \configuração do sistema, se existir."))
+      <*> optional (hsubparser (command "worker" (info comandoWorker (progDesc "Cadastro dos workers"))))
+    comandoWorker = hsubparser $
+         command "adicionar" (info (Adicionar <$> argId) (progDesc "Cadastra um worker, já ativo"))
+      <> command "listar" (info (pure Listar) (progDesc "Lista os workers cadastrados"))
+      <> command "ativar" (info (Ativar <$> argId) (progDesc "Volta a enviar demandas ao worker"))
+      <> command "desativar" (info (Desativar <$> argId)
+           (progDesc "Deixa de enviar demandas novas ao worker; ele ainda pode se conectar e \
+                     \entregar resultados pendentes"))
+    argId = strArgument (metavar "ID" <> help "Id do worker (o campo \"workerId\" do worker.json)")
 
 main :: IO ()
 main = do
@@ -66,6 +80,16 @@ main = do
     Left e -> do
       registrar "Banco" $ T.pack (mensagemDeErro e)
       exitFailure
+  case optComando opts of
+    Nothing -> iniciarServidor pool
+    Just comando -> executarComandoWorker pool comando >>= \case
+      Right texto -> TIO.putStrLn texto
+      Left erro -> do
+        TIO.hPutStrLn stderr erro
+        exitFailure
+
+iniciarServidor :: DBPool -> IO ()
+iniciarServidor pool = do
   state <- novoAppState pool
 
   registrar "Orquestrador" $ "Escutando HTTP e WebSocket em 0.0.0.0:" <> T.pack (show portaOrquestrador)

@@ -18,6 +18,7 @@ library
     build-depends: base >= 4 && < 5, shared, aeson, scotty >= 0.20, lucid, text, stm, time, sqlite-simple, directory, filepath, bytestring, containers, websockets, http-types, file-embed
     exposed-modules:
         AppState
+        CadastroWorkers
         ConfigOrquestrador
         Database
         Despachante

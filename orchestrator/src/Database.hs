@@ -11,7 +11,12 @@ module Database
   , inicializarBanco
   , inserirDemandaDB
   , listarDemandasDB
-  , validarWorkerDB
+  , WorkerCadastrado (..)
+  , buscarCadastroWorkerDB
+  , listarWorkersDB
+  , listarWorkersAtivosDB
+  , adicionarWorkerDB
+  , definirAtivoWorkerDB
   , atualizarHeartbeatWorkerDB
   , buscarProximaDemandaFilaDB
   , atribuirDemandaWorkerDB
@@ -30,6 +35,8 @@ import Data.Aeson (eitherDecodeStrict, encode)
 import qualified Data.ByteString.Lazy as BL
 import Data.List (sortOn)
 import Data.Maybe (catMaybes)
+import Data.Set (Set)
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeUtf8, encodeUtf8)
@@ -255,15 +262,44 @@ escaparLike = T.concatMap $ \c ->
   if c `elem` ("\\%_" :: String) then T.pack ['\\', c] else T.singleton c
 
 
--- | Verifica se o worker existe na tabela 'workers' e está com ativa = 1
-validarWorkerDB :: DBPool -> WorkerId -> IO Bool
-validarWorkerDB pool wid = withDB pool $ \conn -> do
-  rows <- query conn
-    "SELECT ativa FROM workers WHERE id = ?;"
-    (Only wid) :: IO [Only Int]
-  case rows of
-    [Only 1] -> pure True
-    _        -> pure False
+-- | Worker cadastrado na tabela @workers@.
+data WorkerCadastrado = WorkerCadastrado
+  { wcId            :: WorkerId
+  , wcAtivo         :: Bool
+    -- ^ Só workers ativos recebem demandas novas
+  , wcUltimoContato :: Maybe UTCTime
+  } deriving (Show)
+
+instance FromRow WorkerCadastrado where
+  fromRow = WorkerCadastrado <$> field <*> field <*> field
+
+-- | Nothing se o worker não está cadastrado; senão, se está ativo.
+buscarCadastroWorkerDB :: DBPool -> WorkerId -> IO (Maybe Bool)
+buscarCadastroWorkerDB pool wid = withDB pool $ \conn -> do
+  rows <- query conn "SELECT ativa FROM workers WHERE id = ?;" (Only wid)
+  pure $ case rows of
+    [Only ativo] -> Just ativo
+    _ -> Nothing
+
+listarWorkersDB :: DBPool -> IO [WorkerCadastrado]
+listarWorkersDB pool = withDB pool $ \conn ->
+  query_ conn "SELECT id, ativa, ultimo_heartbeat FROM workers ORDER BY id;"
+
+listarWorkersAtivosDB :: DBPool -> IO (Set WorkerId)
+listarWorkersAtivosDB pool = withDB pool $ \conn ->
+  Set.fromList . map fromOnly <$> query_ conn "SELECT id FROM workers WHERE ativa = 1;"
+
+-- | Cadastra um worker já ativo. False se já existia um com o mesmo id.
+adicionarWorkerDB :: DBPool -> WorkerId -> IO Bool
+adicionarWorkerDB pool wid = withDB pool $ \conn -> do
+  execute conn "INSERT OR IGNORE INTO workers (id, ativa) VALUES (?, 1);" (Only wid)
+  (> 0) <$> changes conn
+
+-- | Ativa ou desativa um worker. False se o worker não está cadastrado.
+definirAtivoWorkerDB :: DBPool -> WorkerId -> Bool -> IO Bool
+definirAtivoWorkerDB pool wid ativo = withDB pool $ \conn -> do
+  execute conn "UPDATE workers SET ativa = ? WHERE id = ?;" (ativo, wid)
+  (> 0) <$> changes conn
 
 -- | Atualiza o timestamp de último contato do worker
 atualizarHeartbeatWorkerDB :: DBPool -> WorkerId -> UTCTime -> IO ()

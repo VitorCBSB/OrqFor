@@ -20,6 +20,7 @@ import Control.Concurrent.STM
 import Data.Text (Text)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
+import Data.Set (Set)
 import Data.Unique (Unique)
 import qualified Network.WebSockets as WS
 
@@ -60,13 +61,13 @@ removerWorkerSTM st wid token =
   modifyTVar' (stWorkersAtivos st) $
     Map.update (\cw -> if cwToken cw == token then Nothing else Just cw) wid
 
--- | Escolhe um worker livre (o de menor id), reserva-o para a demanda e devolve
--- a conexão dele. A escolha e a reserva acontecem na mesma transação, para que
--- o mesmo worker não receba duas demandas.
-reservarWorkerLivreSTM :: AppState -> DemandaId -> STM (Maybe (WorkerId, WS.Connection))
-reservarWorkerLivreSTM st did = do
+-- | Escolhe um worker livre (o de menor id) entre os permitidos, reserva-o para a
+-- demanda e devolve a conexão dele. A escolha e a reserva acontecem na mesma
+-- transação, para que o mesmo worker não receba duas demandas.
+reservarWorkerLivreSTM :: AppState -> Set WorkerId -> DemandaId -> STM (Maybe (WorkerId, WS.Connection))
+reservarWorkerLivreSTM st permitidos did = do
   mapa <- readTVar (stWorkersAtivos st)
-  case Map.lookupMin (Map.filter (estaLivre . cwSituacao) mapa) of
+  case Map.lookupMin (Map.filter (estaLivre . cwSituacao) (Map.restrictKeys mapa permitidos)) of
     Nothing -> pure Nothing
     Just (wid, cw) -> do
       writeTVar (stWorkersAtivos st)
