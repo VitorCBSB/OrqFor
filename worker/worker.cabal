@@ -9,6 +9,7 @@ executable worker
     hs-source-dirs: app, src
     other-modules:
         Ambiente
+        CapturaTela
         ConfigIni
         ConfigWorker
         Execucao
@@ -18,8 +19,8 @@ executable worker
         Sessao
         SessaoGrafica
     default-language: GHC2024
-    build-depends: base >= 4 && < 5, aeson, shared, websockets, bytestring, text, stm, process, directory, filepath, time
+    build-depends: base >= 4 && < 5, aeson, shared, websockets, bytestring, text, stm, process, directory, filepath, time, JuicyPixels
     ghc-options: -Wall -threaded
-    -- APIs do Windows usadas pela verificação da sessão gráfica (módulo SessaoGrafica)
+    -- APIs do Windows usadas pela verificação da sessão gráfica (SessaoGrafica) e pela captura da tela (CapturaTela)
     if os(windows)
-        extra-libraries: wtsapi32 user32 shcore
+        extra-libraries: wtsapi32 user32 shcore gdi32

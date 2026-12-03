@@ -33,6 +33,7 @@ import System.IO
 import System.Process
 
 import Ambiente
+import CapturaTela (capturarTela)
 import ConfigIni (gravarIni, lerIni)
 import ConfigWorker (ConfigWorker (..), Programa (..))
 import Domain.Protocol
@@ -77,9 +78,25 @@ executarDemanda amb demanda = do
         anotar ("etapa " <> T.pack (show e))
         enviarSePossivel amb (AtualizacaoEtapa did e)
 
+      -- Grava a tela ao lado do log da demanda, para ser vista na máquina
+      -- (ex.: por área de trabalho remota). Devolve o arquivo ou o motivo da falha.
+      capturarTelaDaDemanda = do
+        agora <- getZonedTime
+        let arquivo = ambDirLogs amb </> ("demanda-" <> show (unDemandaId did) <> "_"
+                        <> formatTime defaultTimeLocale "%Y%m%d-%H%M%S" agora <> ".png")
+        r <- capturarTela arquivo
+        case r of
+          Right () -> do
+            anotar ("captura da tela em " <> T.pack arquivo)
+            pure (Right arquivo)
+          Left e -> do
+            anotar ("captura da tela falhou: " <> e)
+            pure (Left e)
+
       -- 'codigoRecusa': código de saída que indica problema de ambiente, se o
-      -- programa tiver um
-      rodar rotulo programa diretorio extras codigoRecusa = do
+      -- programa tiver um. 'capturar': se a tela é capturada quando o programa
+      -- falha (só faz sentido para programas com interface gráfica).
+      rodar rotulo programa diretorio extras codigoRecusa capturar = do
         anotar (rotulo <> ": executando " <> T.pack (unwords (progExecutavel programa : progArgumentos programa <> extras)))
         codigo <- rodarComLog rotulo programa diretorio extras arquivoLog did
         case codigo of
@@ -87,8 +104,14 @@ executarDemanda amb demanda = do
             anotar (rotulo <> ": terminou com sucesso.")
             pure (Right ())
           ExitFailure c -> do
+            -- Logo que o programa termina, antes que a tela mude
+            captura <- if capturar then Just <$> capturarTelaDaDemanda else pure Nothing
             final <- finalDoLog arquivoLog
-            let detalhes = " (log em " <> T.pack arquivoLog <> ")"
+            let textoCaptura = case captura of
+                  Nothing -> ""
+                  Just (Right arquivo) -> "; captura da tela em " <> T.pack arquivo
+                  Just (Left e) -> "; a captura da tela falhou: " <> e
+                detalhes = " (log em " <> T.pack arquivoLog <> textoCaptura <> ")"
                   <> (if T.null final then "" else ". Últimas linhas: " <> final)
             pure $ Left $ if Just c == codigoRecusa
               then Recusa (rotulo <> " informou um problema de ambiente (código " <> T.pack (show c) <> ")" <> detalhes)
@@ -106,14 +129,14 @@ executarDemanda amb demanda = do
       comoFalha (configurarScriptPA pa pasta) >>? \nomeUfdr -> do
         anotar ("config.ini ajustado: SaveTo = " <> T.pack pasta <> ", ReportSubDir = " <> T.pack subpastaProcessadosPA)
         etapa ExecutandoPA
-        rodar "Physical Analyzer" pa (takeDirectory (progExecutavel pa)) [] (Just codigoSaidaProblemaAmbiente) >>? \() ->
+        rodar "Physical Analyzer" pa (takeDirectory (progExecutavel pa)) [] (Just codigoSaidaProblemaAmbiente) True >>? \() ->
           comoFalha (localizarUfdr pasta nomeUfdr) >>? \ufdr -> do
             anotar ("UFDR gerado: " <> T.pack ufdr)
             -- IPED DESATIVADO temporariamente, para testar só o Physical Analyzer.
             -- Para reativar: descomente as duas linhas abaixo e apague as duas
             -- seguintes (e os outros trechos marcados com IPED DESATIVADO).
             -- etapa ExecutandoIPED
-            -- rodar "IPED" iped pasta ["-d", ufdr, "-o", pasta </> subpastaProcessadosIPED] Nothing
+            -- rodar "IPED" iped pasta ["-d", ufdr, "-o", pasta </> subpastaProcessadosIPED] Nothing False
             anotar "IPED desativado temporariamente; etapa pulada."
             pure (Right ())
 
