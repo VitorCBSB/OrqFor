@@ -29,12 +29,15 @@ import Database
   , concluirDemandaDB
   , devolverDemandaParaFilaDB
   , registrarFalhaDemandaDB
+  , registrarLogsDemandaDB
   , buscarCadastroWorkerDB
   )
 import Domain.Protocol
 import Domain.Types
 import Log (exibirDemanda, exibirEstado, registrar)
+import LogsDemandas (caminhoLogsDemanda, gravarLogsDemanda)
 import Reconciliacao (reconciliarNoHandshake)
+import System.Directory (removeFile)
 import Util (tentar)
 
 -- | Tempo máximo, em segundos, sem nenhuma mensagem do worker antes de considerar
@@ -138,7 +141,7 @@ loopMensagensWorker state wid@(WorkerId widTexto) conn = do
     Right () -> pure ()
   where
     laco = do
-      mRaw <- timeout (limiteSilencioSegundos * 1000000) (WS.receiveData conn :: IO BL.ByteString)
+      mRaw <- timeout (limiteSilencioSegundos * 1000000) (WS.receiveDataMessage conn)
       case mRaw of
         Nothing ->
           registrar "WS" $ widTexto <> " sem mensagens há "
@@ -146,7 +149,10 @@ loopMensagensWorker state wid@(WorkerId widTexto) conn = do
         Just rawData -> do
           -- Uma falha ao processar uma mensagem (ex.: erro no banco) é registrada
           -- sem derrubar a conexão.
-          r <- tentar (processar rawData)
+          r <- tentar $ case rawData of
+            WS.Text bytes _ -> processar bytes
+            -- Só os pacotes de logs vêm em mensagens binárias
+            WS.Binary bytes -> processarLogs bytes
           case r of
             Left e -> registrar "WS" $ "Erro ao processar mensagem de " <> widTexto
                         <> " (conexão mantida): " <> T.pack (show e)
@@ -206,6 +212,30 @@ loopMensagensWorker state wid@(WorkerId widTexto) conn = do
           atomically $ liberarWorkerSTM state wid did
           registrar "WS" $ widTexto <> " falhou na demanda " <> exibirDemanda did <> ": " <> motivo
           confirmarResultado did
+
+    processarLogs bytes = case decodificarLogsDemanda bytes of
+      Nothing ->
+        registrar "WS" $ "Mensagem binária não reconhecida de " <> widTexto <> " ("
+          <> T.pack (show (BL.length bytes)) <> " bytes); ignorada."
+      Just (did, pacote) -> do
+        let dir = stDirLogsDemandas state
+        gravarLogsDemanda dir did pacote
+        agora <- getCurrentTime
+        existe <- registrarLogsDemandaDB (stDb state) did agora
+        if existe
+          then registrar "WS" $ widTexto <> " enviou os logs da demanda " <> exibirDemanda did
+                 <> " (" <> T.pack (show (BL.length pacote `div` 1024)) <> " KB)"
+          else do
+            -- Ex.: o banco foi recriado depois que o worker guardou os logs
+            _ <- tentar (removeFile (caminhoLogsDe did))
+            registrar "WS" $ widTexto <> " enviou logs da demanda " <> exibirDemanda did
+              <> ", que não existe no banco; descartados."
+        -- Confirmado também no descarte, para o worker não reenviar para sempre
+        r <- tentar (WS.sendTextData conn (Aeson.encode (LogsRegistrados did)))
+        case r of
+          Left e -> registrar "WS" $ "Falha ao confirmar logs a " <> widTexto <> ": " <> T.pack (show e)
+          Right () -> pure ()
+    caminhoLogsDe = caminhoLogsDemanda (stDirLogsDemandas state)
 
     -- Avisa o worker que o resultado foi gravado, para ele descartar a cópia
     -- local. Só é chamado depois da gravação no banco: se ela falhar, a exceção

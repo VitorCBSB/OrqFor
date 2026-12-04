@@ -6,20 +6,27 @@
 -- em disco antes de ser enviado e só é apagado quando o orquestrador responde
 -- 'ResultadoRegistrado'. Assim ele sobrevive a quedas de conexão e a reinícios
 -- do worker, e é reenviado a cada nova conexão até ser confirmado.
+--
+-- O pacote de logs de cada demanda (ver "PacoteLogs") é guardado da mesma
+-- forma, como logs-<id>.zip, até o orquestrador responder 'LogsRegistrados'.
 module Pendentes
   ( gravarPendente
   , listarPendentes
   , removerPendente
+  , arquivoLogsPendentes
+  , listarLogsPendentes
+  , removerLogsPendentes
   ) where
 
 import Control.Monad (forM)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy as BL
-import Data.List (isSuffixOf)
+import Data.List (isSuffixOf, stripPrefix)
 import Data.Maybe (catMaybes)
 import qualified Data.Text as T
 import System.Directory (listDirectory, removeFile, renameFile)
 import System.FilePath ((</>))
+import Text.Read (readMaybe)
 
 import Domain.Protocol
 import Domain.Types
@@ -72,3 +79,23 @@ removerPendente dir did = do
   case r of
     Left e -> registrar "Pendentes" $ "Falha ao remover resultado confirmado: " <> T.pack (show e)
     Right () -> registrar "Pendentes" $ "Resultado da demanda " <> exibirDemanda did <> " confirmado pelo orquestrador."
+
+arquivoLogsPendentes :: FilePath -> DemandaId -> FilePath
+arquivoLogsPendentes dir (DemandaId did) = dir </> ("logs-" <> show did <> ".zip")
+
+-- | Pacotes de logs ainda não confirmados.
+listarLogsPendentes :: FilePath -> IO [(DemandaId, FilePath)]
+listarLogsPendentes dir = do
+  nomes <- listDirectory dir
+  pure [ (DemandaId did, dir </> nome)
+       | nome <- nomes
+       , Just resto <- [stripPrefix "logs-" nome]
+       , ".zip" `isSuffixOf` resto
+       , Just did <- [readMaybe (take (length resto - 4) resto)] ]
+
+removerLogsPendentes :: FilePath -> DemandaId -> IO ()
+removerLogsPendentes dir did = do
+  r <- tentar (removeFile (arquivoLogsPendentes dir did))
+  case r of
+    Left e -> registrar "Pendentes" $ "Falha ao remover logs confirmados: " <> T.pack (show e)
+    Right () -> registrar "Pendentes" $ "Logs da demanda " <> exibirDemanda did <> " confirmados pelo orquestrador."

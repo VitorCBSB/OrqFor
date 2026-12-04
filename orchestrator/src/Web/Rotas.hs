@@ -14,7 +14,9 @@ import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Lazy as TL
 import Data.Time (getCurrentTime)
 import Lucid (renderText)
+import Network.HTTP.Types.Status (status404)
 import Network.HTTP.Types.URI (renderSimpleQuery)
+import System.Directory (doesFileExist)
 import Web.Scotty
 import Web.Estaticos (ArquivoEstatico (..), arquivosEstaticos)
 import Web.Views.Demandas
@@ -25,6 +27,7 @@ import AppState (AppState (..), estadosWorkersConectadosSTM)
 import Database (inserirDemandaDB, listarDemandasDB, listarWorkersDB)
 import Domain.Types
 import Filtro
+import LogsDemandas (caminhoLogsDemanda)
 
 routes :: AppState -> ScottyM ()
 routes state = do
@@ -55,6 +58,21 @@ routes state = do
     resultado <- liftIO $ listarDemandasDB (stDb state) filtro
     setHeader "HX-Replace-Url" (TL.fromStrict (urlDaPagina filtro))
     html $ renderText (fragmentoListaDemandas filtro resultado)
+
+  -- Pacote de logs da demanda, enviado pelo worker (ver "LogsDemandas")
+  get "/demandas/:id/logs.zip" $ do
+    did <- DemandaId . fromInteger <$> pathParam "id"
+    let arquivo = caminhoLogsDemanda (stDirLogsDemandas state) did
+    existe <- liftIO (doesFileExist arquivo)
+    if existe
+      then do
+        setHeader "Content-Type" "application/zip"
+        setHeader "Content-Disposition"
+          ("attachment; filename=\"logs-demanda-" <> TL.pack (show (unDemandaId did)) <> ".zip\"")
+        file arquivo
+      else do
+        status status404
+        text "Os logs desta demanda ainda não foram recebidos."
 
   get "/nova-demanda" $
     html $ renderText paginaNovaDemanda

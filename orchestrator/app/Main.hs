@@ -12,6 +12,7 @@ import Network.Wai.Handler.WebSockets (websocketsOr)
 import qualified Network.WebSockets as WS
 import Options.Applicative
 import System.Exit (exitFailure)
+import System.FilePath (takeDirectory, (</>))
 import System.IO.Error (ioeGetErrorString, isUserError)
 import System.IO (BufferMode (LineBuffering), hSetBuffering, hSetEncoding, stderr, stdout, utf8)
 import Web.Scotty (scottyApp)
@@ -81,16 +82,18 @@ main = do
       registrar "Banco" $ T.pack (mensagemDeErro e)
       exitFailure
   case optComando opts of
-    Nothing -> iniciarServidor pool
+    -- Ao lado do banco, para ficarem juntos em backups e mudanças de servidor
+    Nothing -> iniciarServidor pool (takeDirectory (cfgBanco cfg) </> "logs-demandas")
     Just comando -> executarComandoWorker pool comando >>= \case
       Right texto -> TIO.putStrLn texto
       Left erro -> do
         TIO.hPutStrLn stderr erro
         exitFailure
 
-iniciarServidor :: DBPool -> IO ()
-iniciarServidor pool = do
-  state <- novoAppState pool
+iniciarServidor :: DBPool -> FilePath -> IO ()
+iniciarServidor pool dirLogsDemandas = do
+  registrar "Orquestrador" $ "Logs das demandas em " <> T.pack dirLogsDemandas
+  state <- novoAppState pool dirLogsDemandas
 
   registrar "Orquestrador" $ "Escutando HTTP e WebSocket em 0.0.0.0:" <> T.pack (show portaOrquestrador)
     <> " (protocolo versão " <> T.pack (show versaoProtocolo) <> ")"

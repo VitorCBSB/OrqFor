@@ -27,6 +27,7 @@ module Database
   , atualizarEtapaDemandaDB
   , concluirDemandaDB
   , registrarFalhaDemandaDB
+  , registrarLogsDemandaDB
   ) where
 
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
@@ -81,6 +82,8 @@ data DemandaResumo = DemandaResumo
   , drWorkerId      :: Maybe WorkerId
   , drMensagemErro  :: Maybe Text
   , drSubmetidaEm   :: UTCTime
+  , drLogsRecebidos :: Bool
+    -- ^ O pacote de logs já chegou (ver "LogsDemandas")
   } deriving (Show)
 
 instance FromRow DemandaResumo where
@@ -97,6 +100,7 @@ instance FromRow DemandaResumo where
     drWorkerId     <- field
     drMensagemErro <- field
     drSubmetidaEm  <- field
+    drLogsRecebidos <- field
 
     let drConfig = either (Left . T.pack) Right (decodificarConfig cfgTexto)
 
@@ -209,7 +213,8 @@ listarDemandasDB pool filtro = withDB pool $ \conn -> do
   linhas <- query conn
     ( "SELECT \
       \  d.id, u.nome, u.matricula, \
-      \  d.config_json, d.urgente, d.sp_numero, d.sp_ano, e.codigo, e.descricao, d.worker_id, d.mensagem_erro, d.submetida_em \
+      \  d.config_json, d.urgente, d.sp_numero, d.sp_ano, e.codigo, e.descricao, d.worker_id, d.mensagem_erro, d.submetida_em, \
+      \  d.logs_recebidos_em IS NOT NULL \
       \FROM demandas d \
       \JOIN usuarios u ON u.email = d.usuario_email \
       \JOIN estados_processamento e ON e.id = d.estado_id"
@@ -408,6 +413,12 @@ atualizarEtapaDemandaDB pool did etapa = withDB pool $ \conn -> do
 concluirDemandaDB :: DBPool -> DemandaId -> CaminhoCompartilhado -> UTCTime -> IO ()
 concluirDemandaDB pool did saida agora =
   gravarFimDemanda pool did EstadoFinalizado (Just saida) Nothing agora
+
+-- | Registra que o pacote de logs da demanda chegou. False se a demanda não existe.
+registrarLogsDemandaDB :: DBPool -> DemandaId -> UTCTime -> IO Bool
+registrarLogsDemandaDB pool did agora = withDB pool $ \conn -> do
+  execute conn "UPDATE demandas SET logs_recebidos_em = ? WHERE id = ?;" (agora, did)
+  (> 0) <$> changes conn
 
 -- | Marca a demanda como ERRO, com o motivo informado pelo worker.
 registrarFalhaDemandaDB :: DBPool -> DemandaId -> Text -> UTCTime -> IO ()

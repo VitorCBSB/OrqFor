@@ -8,6 +8,7 @@ import Data.Aeson (FromJSON, ToJSON)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.Aeson.Types as Aeson (parseMaybe)
+import qualified Data.ByteString.Builder as BB
 import qualified Data.ByteString.Lazy as BL
 import Data.Text (Text)
 import Domain.Types
@@ -22,7 +23,7 @@ import GHC.Generics (Generic)
 -- orquestrador e todos os workers: o orquestrador recusa, já no handshake, um
 -- worker de outra versão, com uma mensagem que diz qual dos dois atualizar.
 versaoProtocolo :: Int
-versaoProtocolo = 3
+versaoProtocolo = 4
 
 -- | Lê apenas a versão de uma mensagem de handshake, sem decodificá-la
 -- inteira: assim um worker de outra versão, cujo handshake pode ter outro
@@ -47,6 +48,9 @@ data MsgParaWorker
   | ResultadoRegistrado DemandaId
     -- ^ O resultado final ('DemandaConcluida'/'DemandaFalhou') foi gravado no
     -- banco; o worker pode descartar a cópia guardada para reenvio.
+  | LogsRegistrados DemandaId
+    -- ^ O pacote de logs da demanda (ver 'codificarLogsDemanda') foi gravado; o
+    -- worker pode descartar a cópia guardada para reenvio.
   deriving stock (Show, Eq, Generic)
 
 instance ToJSON MsgParaWorker
@@ -89,3 +93,18 @@ data MsgDoWorker
 
 instance ToJSON MsgDoWorker
 instance FromJSON MsgDoWorker
+
+-- | Pacote .zip com os logs de uma demanda, enviado pelo worker como mensagem
+-- binária do WebSocket (as demais mensagens são JSON, em mensagens de texto):
+-- 8 bytes com o id da demanda (inteiro com sinal, big-endian), seguidos do .zip.
+-- O orquestrador responde 'LogsRegistrados'.
+codificarLogsDemanda :: DemandaId -> BL.ByteString -> BL.ByteString
+codificarLogsDemanda (DemandaId did) pacote = BB.toLazyByteString (BB.int64BE did) <> pacote
+
+decodificarLogsDemanda :: BL.ByteString -> Maybe (DemandaId, BL.ByteString)
+decodificarLogsDemanda mensagem
+  | BL.length cabecalho == 8 = Just (DemandaId (fromIntegral (BL.foldl' acumular (0 :: Integer) cabecalho)), pacote)
+  | otherwise = Nothing
+  where
+    (cabecalho, pacote) = BL.splitAt 8 mensagem
+    acumular n byte = n * 256 + fromIntegral byte

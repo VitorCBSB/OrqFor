@@ -14,6 +14,7 @@ executable worker
         ConfigWorker
         Execucao
         HashArquivo
+        PacoteLogs
         Pendentes
         ProcessosFilhos
         ScriptPA

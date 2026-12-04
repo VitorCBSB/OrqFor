@@ -29,7 +29,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Encoding.Error as TEE
 import qualified Data.Text.IO as TIO
-import Data.Time (defaultTimeLocale, formatTime, getTimeZone, getZonedTime, utcToLocalTime)
+import Data.Time (defaultTimeLocale, formatTime, getCurrentTime, getTimeZone, getZonedTime, utcToLocalTime)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeDirectory)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, takeExtension, takeFileName, (</>))
@@ -44,6 +44,7 @@ import HashArquivo (gravarArquivoSha256)
 import Domain.Protocol
 import Domain.Types
 import Log (exibirDemanda, registrar)
+import PacoteLogs (montarPacoteLogs)
 import Pendentes (gravarPendente)
 import Domain.Pastas (arquivoCompactado, arquivoSenhaCompactado, subpastaProcessadosIPED, subpastaProcessadosPA)
 import ScriptPA
@@ -52,6 +53,7 @@ import Util (tentar)
 
 executarDemanda :: Ambiente -> Demanda -> IO ()
 executarDemanda amb demanda = do
+  inicio <- getCurrentTime
   nome <- nomeDaPasta demanda
   let did = demandaId demanda
       cfg = ambConfig amb
@@ -184,6 +186,14 @@ executarDemanda amb demanda = do
                 etapa Compactando
                 compactar
 
+    -- Antes do resultado final: depois dele o orquestrador já pode enviar outra
+    -- demanda a este worker. Um problema aqui não afeta o resultado.
+    pacote <- tentar (montarPacoteLogs compactador (ambDirLogs amb) (ambDirPendentes amb) did inicio arquivoLog)
+    arquivoPacote <- case pacote of
+      Right (Right arquivo) -> Just arquivo <$ anotar ("logs reunidos em " <> T.pack arquivo)
+      Right (Left e) -> Nothing <$ anotar ("os logs não puderam ser reunidos: " <> e)
+      Left e -> Nothing <$ anotar ("os logs não puderam ser reunidos: " <> T.pack (show e))
+
     case resultado of
       Left e -> falhar ("Erro inesperado na execução: " <> T.pack (show e))
       Right (Left (Falha motivo)) -> falhar motivo
@@ -192,6 +202,8 @@ executarDemanda amb demanda = do
         anotar "processamento concluído."
         -- Relativo à pasta de demandas: o orquestrador o resolve com a raiz dele
         reportar (DemandaConcluida did (CaminhoCompartilhado (T.pack nome)))
+
+    mapM_ (enviarLogsSePossivel amb did) arquivoPacote
 
 -- | Nomes da lista de arquivos que o IPED grava na pasta de saída, conforme o
 -- idioma em que ele roda. Vale o primeiro que existir.

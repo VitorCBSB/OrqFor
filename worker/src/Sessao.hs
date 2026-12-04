@@ -22,7 +22,7 @@ import Domain.Protocol
 import Domain.Types
 import Execucao (executarDemanda)
 import Log (exibirDemanda, registrar)
-import Pendentes (listarPendentes, removerPendente)
+import Pendentes (listarLogsPendentes, listarPendentes, removerLogsPendentes, removerPendente)
 import SessaoGrafica (SituacaoSessao (..))
 import Util (tentar)
 
@@ -68,7 +68,7 @@ sessao amb conn = do
       hb <- forkIO $ void $ tentar $ forever $ do
         threadDelay (intervaloHeartbeatSegundos * 1000000)
         informarEstado conn
-      resultado <- tentar (reenviarPendentes pendentes >> comandos conn) `EX.finally` do
+      resultado <- tentar (reenviarPendentes pendentes >> reenviarLogs >> comandos conn) `EX.finally` do
         killThread hb
         atomically $ writeTVar (ambConexao amb) Nothing
       case resultado of
@@ -93,6 +93,11 @@ sessao amb conn = do
         registrar "Pendentes" $ "Reenviando resultado da demanda " <> exibirDemanda did
         WS.sendTextData conn (Aeson.encode msg)
 
+    reenviarLogs = do
+      logs <- listarLogsPendentes (ambDirPendentes amb)
+      forM_ logs $ \(did, arquivo) -> do
+        registrar "Pendentes" $ "Reenviando logs da demanda " <> exibirDemanda did
+        BL.readFile arquivo >>= WS.sendBinaryData conn . codificarLogsDemanda did
     -- Loop de comandos vindos do orquestrador; só termina por exceção
     comandos c = forever $ do
       cmdRaw <- WS.receiveData c :: IO BL.ByteString
@@ -121,6 +126,8 @@ sessao amb conn = do
               WS.sendTextData c (Aeson.encode (DemandaRecusada did motivo))
         Just (ResultadoRegistrado did) ->
           removerPendente (ambDirPendentes amb) did
+        Just (LogsRegistrados did) ->
+          removerLogsPendentes (ambDirPendentes amb) did
         Just (CancelarDemanda did) ->
           registrar "Comando" $ "Cancelamento solicitado para a demanda " <> exibirDemanda did
         Just SolicitarEstado ->

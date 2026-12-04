@@ -10,6 +10,7 @@ module Ambiente
   , pausarPorProblemaDeAmbiente
   , estadoParaInformar
   , enviarSePossivel
+  , enviarLogsSePossivel
   ) where
 
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
@@ -24,8 +25,9 @@ import Data.Time
 import qualified Network.WebSockets as WS
 
 import ConfigWorker (ConfigWorker (..), Resolucao (..))
-import Domain.Protocol (MsgDoWorker)
-import Domain.Types (EstadoWorker (..), WorkerId)
+import qualified Data.ByteString.Lazy as BL
+import Domain.Protocol (MsgDoWorker, codificarLogsDemanda)
+import Domain.Types (DemandaId, EstadoWorker (..), WorkerId)
 import Log (registrar)
 import SessaoGrafica
 import Util (tentar)
@@ -134,4 +136,18 @@ enviarSePossivel amb msg = do
       r <- tentar (WS.sendTextData conn (Aeson.encode msg))
       case r of
         Left e -> registrar "Conexão" $ "Falha ao enviar mensagem: " <> T.pack (show e)
+        Right () -> pure ()
+
+-- | Envia o pacote de logs de uma demanda (ver 'codificarLogsDemanda'). Como em
+-- 'enviarSePossivel', falhas são registradas e não propagadas: o pacote fica na
+-- pasta de pendentes e é reenviado na próxima conexão.
+enviarLogsSePossivel :: Ambiente -> DemandaId -> FilePath -> IO ()
+enviarLogsSePossivel amb did arquivo = do
+  mConn <- readTVarIO (ambConexao amb)
+  case mConn of
+    Nothing -> registrar "Conexão" "Sem conexão com o orquestrador; logs não enviados (ficam para a próxima conexão)."
+    Just conn -> do
+      r <- tentar (BL.readFile arquivo >>= WS.sendBinaryData conn . codificarLogsDemanda did)
+      case r of
+        Left e -> registrar "Conexão" $ "Falha ao enviar logs: " <> T.pack (show e)
         Right () -> pure ()

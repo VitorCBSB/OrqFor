@@ -40,12 +40,14 @@ data ConexaoWorker = ConexaoWorker
 data AppState = AppState
   { stDb :: DBPool
   , stWorkersAtivos :: TVar (Map WorkerId ConexaoWorker)
+  , stDirLogsDemandas :: FilePath
+    -- ^ Pacotes de logs das demandas (ver "LogsDemandas")
   }
 
-novoAppState :: DBPool -> IO AppState
-novoAppState pool = do
+novoAppState :: DBPool -> FilePath -> IO AppState
+novoAppState pool dirLogs = do
   workers <- newTVarIO Map.empty
-  pure (AppState pool workers)
+  pure (AppState pool workers dirLogs)
 
 -- | Registra a conexão do worker. Se já havia uma conexão registrada com o mesmo
 -- id, ela é substituída e devolvida, para que o chamador possa encerrá-la.

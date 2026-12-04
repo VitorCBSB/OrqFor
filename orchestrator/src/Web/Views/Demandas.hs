@@ -14,7 +14,7 @@ import Web.Views.Layout
 import Web.Views.Workers (fragmentoWorkers)
 
 import Database
-import Domain.Types (EstadoWorker, Matricula (..), WorkerId (..))
+import Domain.Types (DemandaId (..), EstadoWorker, Matricula (..), WorkerId (..))
 import Filtro
 import Log (exibirDemanda)
 
@@ -93,6 +93,7 @@ fragmentoListaDemandas _ (total, demandas) = do
         th_ "Status"
         th_ "Máquina"
         th_ "Submetida Em"
+        th_ "Logs"
     tbody_ $
       mapM_ renderLinha demandas
   where
@@ -116,4 +117,17 @@ fragmentoListaDemandas _ (total, demandas) = do
           small_ [style_ corErro] (toHtml mensagem)
       td_ $ toHtml (maybe "-" unWorkerId (drWorkerId d))
       td_ $ toHtml (formatarHoraBrasilia $ drSubmetidaEm d)
+      td_ $ if drLogsRecebidos d
+        then a_ [ href_ ("/demandas/" <> pack (show (unDemandaId (drId d))) <> "/logs.zip")
+                , title_ "Baixar os logs (.zip)"
+                , makeAttribute "aria-label" "Baixar os logs da demanda"
+                ] iconeZip
+        else "-"
 
+-- | Ícone de arquivo compactado (documento com zíper).
+iconeZip :: Html ()
+iconeZip = toHtmlRaw
+  ("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" \
+   \stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">\
+   \<path d=\"M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z\"/><path d=\"M14 2v6h6\"/>\
+   \<path d=\"M9 4h1M11 6h1M9 8h1M11 10h1M9 12h1\"/><rect x=\"9\" y=\"14\" width=\"3\" height=\"4\" rx=\"0.5\"/></svg>" :: Text)

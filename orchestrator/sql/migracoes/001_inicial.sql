@@ -32,7 +32,8 @@ CREATE TABLE demandas (
     mensagem_erro      TEXT,
     submetida_em       TEXT NOT NULL,
     iniciada_em        TEXT,
-    concluida_em       TEXT
+    concluida_em       TEXT,
+    logs_recebidos_em  TEXT
 );
 
 INSERT INTO estados_processamento (id, codigo, descricao) VALUES

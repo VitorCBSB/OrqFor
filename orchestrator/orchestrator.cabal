@@ -24,6 +24,7 @@ library
         Despachante
         EstadoDemanda
         Filtro
+        LogsDemandas
         Migracoes
         Reconciliacao
         SituacaoWorker
