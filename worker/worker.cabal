@@ -17,6 +17,7 @@ executable worker
         Pendentes
         ProcessosFilhos
         ScriptPA
+        Senha
         Sessao
         SessaoGrafica
     default-language: GHC2024

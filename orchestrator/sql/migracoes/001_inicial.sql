@@ -42,4 +42,6 @@ INSERT INTO estados_processamento (id, codigo, descricao) VALUES
     (4, 'EXECUTANDO_IPED', 'Executando IPED'),
     (5, 'FINALIZADO',      'Concluído com sucesso'),
     (6, 'ERRO',            'Falha no processamento'),
-    (7, 'CANCELADO',       'Cancelado pelo usuário');
+    (7, 'CANCELADO',       'Cancelado pelo usuário'),
+    (8, 'COMPACTANDO',     'Compactando os resultados'),
+    (9, 'CALCULANDO_HASH', 'Calculando o hash do arquivo compactado');

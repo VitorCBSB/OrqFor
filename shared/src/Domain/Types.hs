@@ -74,6 +74,8 @@ data EtapaProcessamento
   = Inicializando
   | ExecutandoPA
   | ExecutandoIPED
+  | Compactando
+  | CalculandoHash
   deriving stock (Show, Eq, Generic)
 
 instance ToJSON EtapaProcessamento

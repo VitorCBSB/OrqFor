@@ -9,6 +9,10 @@
     "executavel": "C:\\IPED\\iped.exe",
     "argumentos": []
   },
+  "compactador": {
+    "executavel": "C:\\Program Files\\7-Zip\\7z.exe",
+    "argumentos": []
+  },
   "pastaDemandas": "D:\\Demandas",
   "resolucao": { "largura": 1920, "altura": 1080 },
   "escala": 100

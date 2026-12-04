@@ -22,7 +22,7 @@ import GHC.Generics (Generic)
 -- orquestrador e todos os workers: o orquestrador recusa, já no handshake, um
 -- worker de outra versão, com uma mensagem que diz qual dos dois atualizar.
 versaoProtocolo :: Int
-versaoProtocolo = 1
+versaoProtocolo = 3
 
 -- | Lê apenas a versão de uma mensagem de handshake, sem decodificá-la
 -- inteira: assim um worker de outra versão, cujo handshake pode ter outro

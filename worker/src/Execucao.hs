@@ -8,8 +8,12 @@
 -- > demanda-<id>_<data de criação>\
 -- >     2_Processados_Cellebrite\    saída do Physical Analyzer, com o .ufdr
 -- >     3_Processados_IPED\          saída do IPED, com a lista de arquivos
--- >                                  (FileList.csv ou Lista de Arquivos.csv) e o .sha256 dela--
--- A saída padrão e a de erro dos dois programas vão para o log da demanda, em
+-- >                                  (FileList.csv ou Lista de Arquivos.csv) e o .sha256 dela
+-- >     Dados_Processados.7z         as duas pastas acima, compactadas com senha
+-- >     Dados_Processados.7z.sha256  o hash SHA-256 do .7z
+-- >     Dados_Processados_senha.txt  a senha do .7z
+--
+-- A saída padrão e a de erro dos programas vão para o log da demanda, em
 -- 'ambDirLogs'. Cada programa tem sucesso se termina com o código 0.
 module Execucao
   ( executarDemanda
@@ -28,7 +32,7 @@ import qualified Data.Text.IO as TIO
 import Data.Time (defaultTimeLocale, formatTime, getTimeZone, getZonedTime, utcToLocalTime)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeDirectory)
 import System.Exit (ExitCode (..))
-import System.FilePath (takeDirectory, takeExtension, (</>))
+import System.FilePath (takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO
 import System.Process
 
@@ -41,8 +45,9 @@ import Domain.Protocol
 import Domain.Types
 import Log (exibirDemanda, registrar)
 import Pendentes (gravarPendente)
-import Domain.Pastas (subpastaProcessadosIPED, subpastaProcessadosPA)
+import Domain.Pastas (arquivoCompactado, arquivoSenhaCompactado, subpastaProcessadosIPED, subpastaProcessadosPA)
 import ScriptPA
+import Senha (gerarSenha)
 import Util (tentar)
 
 executarDemanda :: Ambiente -> Demanda -> IO ()
@@ -52,6 +57,7 @@ executarDemanda amb demanda = do
       cfg = ambConfig amb
       pa = cfgPa cfg
       iped = cfgIped cfg
+      compactador = cfgCompactador cfg
       pasta = cfgPastaDemandas cfg </> nome
       arquivoLog = ambDirLogs amb </> ("demanda-" <> show (unDemandaId did) <> ".log")
       anotar texto = registrar "Execução" ("Demanda " <> exibirDemanda did <> ": " <> texto)
@@ -100,28 +106,51 @@ executarDemanda amb demanda = do
         case existentes of
           [] -> pure (Left ("O IPED terminou, mas não gerou a lista de arquivos em " <> T.pack saidaIped
                             <> " (procurada como " <> T.intercalate " e " (map T.pack nomesListaIped) <> ")."))
-          nomeLista : _ -> do
-            let arquivo = saidaIped </> nomeLista
-            r <- tentar (gravarArquivoSha256 arquivo)
-            case r of
-              Left e -> pure (Left ("Não foi possível gravar o hash de " <> T.pack arquivo <> ": " <> T.pack (show e)))
-              Right hash -> do
-                anotar ("SHA-256 de " <> T.pack arquivo <> ": " <> hash <> " (gravado em " <> T.pack nomeLista <> ".sha256)")
-                pure (Right ())
+          nomeLista : _ -> gravarHash (saidaIped </> nomeLista)
 
-      -- 'codigoRecusa': código de saída que indica problema de ambiente, se o
-      -- programa tiver um. 'capturar': se a tela é capturada quando o programa
-      -- falha (só faz sentido para programas com interface gráfica).
-      rodar rotulo programa diretorio extras codigoRecusa capturar = do
-        anotar (rotulo <> ": executando " <> T.pack (unwords (progExecutavel programa : progArgumentos programa <> extras)))
-        codigo <- rodarComLog rotulo programa diretorio extras arquivoLog did
+      -- Grava <arquivo>.sha256 ao lado do arquivo (ver "HashArquivo").
+      gravarHash arquivo = do
+        r <- tentar (gravarArquivoSha256 arquivo)
+        case r of
+          Left e -> pure (Left ("Não foi possível gravar o hash de " <> T.pack arquivo <> ": " <> T.pack (show e)))
+          Right hash -> do
+            anotar ("SHA-256 de " <> T.pack arquivo <> ": " <> hash <> " (gravado em "
+                    <> T.pack (takeFileName arquivo) <> ".sha256)")
+            pure (Right ())
+
+      -- Compacta as saídas do PA e do IPED num único .7z com senha. O -mhe=on
+      -- criptografa também os nomes dos arquivos. A senha é gravada antes da
+      -- compactação, para que nunca exista um .7z sem a senha dele.
+      compactar = do
+        senha <- gerarSenha
+        let segredo = T.unpack senha
+            opcoes = opcoesPadrao { opSegredos = [segredo] }
+            caminhoCompactado = pasta </> arquivoCompactado
+            caminhoSenha = pasta </> arquivoSenhaCompactado
+        jaExiste <- doesFileExist caminhoCompactado
+        if jaExiste
+          then pure (Left (Falha ("O arquivo " <> T.pack caminhoCompactado <> " já existe e não é sobrescrito.")))
+          else
+            comoFalha (gravarSenha caminhoSenha senha) >>? \() ->
+            rodar "7-Zip" compactador pasta
+              ["a", "-t7z", "-mx=5", "-mhe=on", "-p" <> segredo, "--", arquivoCompactado, subpastaProcessadosPA, subpastaProcessadosIPED]
+              opcoes >>? \() ->
+            rodar "7-Zip (teste do arquivo)" compactador pasta ["t", "-p" <> segredo, "--", arquivoCompactado] opcoes >>? \() -> do
+              anotar ("resultados compactados em " <> T.pack caminhoCompactado <> "; senha em " <> T.pack caminhoSenha)
+              -- Etapa própria: para um .7z grande, o cálculo leva minutos
+              etapa CalculandoHash
+              comoFalha (gravarHash caminhoCompactado)
+
+      rodar rotulo programa diretorio extras opcoes = do
+        anotar (rotulo <> ": executando " <> exibirComando (opSegredos opcoes) programa extras)
+        codigo <- rodarComLog rotulo programa diretorio extras (opSegredos opcoes) arquivoLog did
         case codigo of
           ExitSuccess -> do
             anotar (rotulo <> ": terminou com sucesso.")
             pure (Right ())
           ExitFailure c -> do
             -- Logo que o programa termina, antes que a tela mude
-            captura <- if capturar then Just <$> capturarTelaDaDemanda else pure Nothing
+            captura <- if opCapturarTela opcoes then Just <$> capturarTelaDaDemanda else pure Nothing
             final <- finalDoLog arquivoLog
             let textoCaptura = case captura of
                   Nothing -> ""
@@ -129,7 +158,7 @@ executarDemanda amb demanda = do
                   Just (Left e) -> "; a captura da tela falhou: " <> e
                 detalhes = " (log em " <> T.pack arquivoLog <> textoCaptura <> ")"
                   <> (if T.null final then "" else ". Últimas linhas: " <> final)
-            pure $ Left $ if Just c == codigoRecusa
+            pure $ Left $ if Just c == opCodigoRecusa opcoes
               then Recusa (rotulo <> " informou um problema de ambiente (código " <> T.pack (show c) <> ")" <> detalhes)
               else Falha (rotulo <> " terminou com o código " <> T.pack (show c) <> detalhes)
 
@@ -145,12 +174,15 @@ executarDemanda amb demanda = do
       comoFalha (configurarScriptPA pa pasta) >>? \nomeUfdr -> do
         anotar ("config.ini ajustado: SaveTo = " <> T.pack pasta <> ", ReportSubDir = " <> T.pack subpastaProcessadosPA)
         etapa ExecutandoPA
-        rodar "Physical Analyzer" pa (takeDirectory (progExecutavel pa)) [] (Just codigoSaidaProblemaAmbiente) True >>? \() ->
+        rodar "Physical Analyzer" pa (takeDirectory (progExecutavel pa)) []
+          opcoesPadrao { opCodigoRecusa = Just codigoSaidaProblemaAmbiente, opCapturarTela = True } >>? \() ->
           comoFalha (localizarUfdr pasta nomeUfdr) >>? \ufdr -> do
             anotar ("UFDR gerado: " <> T.pack ufdr)
             etapa ExecutandoIPED
-            rodar "IPED" iped pasta ["-d", ufdr, "-o", pasta </> subpastaProcessadosIPED] Nothing False >>? \() ->
-              comoFalha (gravarHashListaIped (pasta </> subpastaProcessadosIPED))
+            rodar "IPED" iped pasta ["-d", ufdr, "-o", pasta </> subpastaProcessadosIPED] opcoesPadrao >>? \() ->
+              comoFalha (gravarHashListaIped (pasta </> subpastaProcessadosIPED)) >>? \() -> do
+                etapa Compactando
+                compactar
 
     case resultado of
       Left e -> falhar ("Erro inesperado na execução: " <> T.pack (show e))
@@ -165,6 +197,36 @@ executarDemanda amb demanda = do
 -- idioma em que ele roda. Vale o primeiro que existir.
 nomesListaIped :: [FilePath]
 nomesListaIped = ["FileList.csv", "Lista de Arquivos.csv"]
+
+-- | Como 'rodar' trata um programa.
+data OpcoesPrograma = OpcoesPrograma
+  { opCodigoRecusa :: Maybe Int
+    -- ^ Código de saída que indica problema de ambiente, se o programa tiver um
+  , opCapturarTela :: Bool
+    -- ^ Se a tela é capturada quando o programa falha (só faz sentido para
+    -- programas com interface gráfica)
+  , opSegredos     :: [String]
+    -- ^ Textos dos argumentos que não podem aparecer nos logs (ex.: a senha do 7-Zip)
+  }
+
+opcoesPadrao :: OpcoesPrograma
+opcoesPadrao = OpcoesPrograma { opCodigoRecusa = Nothing, opCapturarTela = False, opSegredos = [] }
+
+-- | Linha de comando para os logs, com os segredos trocados por asteriscos.
+exibirComando :: [String] -> Programa -> [String] -> Text
+exibirComando segredos programa extras =
+  foldr (\segredo texto -> T.replace (T.pack segredo) "********" texto)
+        (T.pack (unwords (progExecutavel programa : progArgumentos programa <> extras)))
+        (filter (not . null) segredos)
+
+-- | Grava a senha sozinha no arquivo, sem quebra de linha, para que ela possa
+-- ser copiada inteira sem levar caracteres a mais.
+gravarSenha :: FilePath -> Text -> IO (Either Text ())
+gravarSenha arquivo senha = do
+  r <- tentar (BS.writeFile arquivo (TE.encodeUtf8 senha))
+  pure $ case r of
+    Left e -> Left ("Não foi possível gravar a senha em " <> T.pack arquivo <> ": " <> T.pack (show e))
+    Right () -> Right ()
 
 -- | Por que a execução parou antes do fim.
 data Desfecho
@@ -256,8 +318,8 @@ arquivosUfdr dir = do
 
 -- | Roda o programa com as saídas padrão e de erro gravadas no fim do log da
 -- demanda. A entrada padrão é fechada: um "pause" num .bat não trava a execução.
-rodarComLog :: Text -> Programa -> FilePath -> [String] -> FilePath -> DemandaId -> IO ExitCode
-rodarComLog rotulo programa diretorio extras arquivoLog did = do
+rodarComLog :: Text -> Programa -> FilePath -> [String] -> [String] -> FilePath -> DemandaId -> IO ExitCode
+rodarComLog rotulo programa diretorio extras segredos arquivoLog did = do
   let executavel = progExecutavel programa
       argumentos = progArgumentos programa <> extras
   agora <- getZonedTime
@@ -265,7 +327,7 @@ rodarComLog rotulo programa diretorio extras arquivoLog did = do
   hSetEncoding h utf8
   TIO.hPutStrLn h $ "=== Demanda " <> exibirDemanda did <> " | " <> rotulo <> " iniciado em "
     <> T.pack (formatTime defaultTimeLocale "%Y-%m-%d %H:%M:%S" agora)
-    <> " | " <> T.pack (unwords (executavel : argumentos))
+    <> " | " <> exibirComando segredos programa extras
   hFlush h
   let processo = (proc executavel argumentos)
         { cwd = Just diretorio

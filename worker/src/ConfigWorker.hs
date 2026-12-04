@@ -33,6 +33,7 @@ import Util (tentar)
 -- >   "workerId": "WIN-WORKER-01",
 -- >   "pa":   { "executavel": "C:\\Users\\PA\\Desktop\\PA_Auto\\run_ahk.bat", "argumentos": [] },
 -- >   "iped": { "executavel": "C:\\IPED\\iped.exe", "argumentos": [] },
+-- >   "compactador": { "executavel": "C:\\Program Files\\7-Zip\\7z.exe", "argumentos": [] },
 -- >   "pastaDemandas": "D:\\Demandas",
 -- >   "resolucao": { "largura": 1920, "altura": 1080 },
 -- >   "escala": 100
@@ -48,6 +49,8 @@ data ConfigWorker = ConfigWorker
   , cfgIped          :: Programa
     -- ^ Programa do IPED (ex.: iped.exe, ou java com "-jar" e o iped.jar nos
     -- argumentos). O worker acrescenta "-d <ufdr> -o <saída>".
+  , cfgCompactador   :: Programa
+    -- ^ 7-Zip de linha de comando (7z.exe), que compacta os resultados
   , cfgPastaDemandas :: FilePath
     -- ^ Pasta em que cada demanda ganha uma subpasta com os resultados
   , cfgResolucao     :: Maybe Resolucao
@@ -116,8 +119,10 @@ carregarConfig caminho = do
     validar cfg = do
       let pa = progExecutavel (cfgPa cfg)
           iped = progExecutavel (cfgIped cfg)
+          compactador = progExecutavel (cfgCompactador cfg)
       paExiste <- doesFileExist pa
       ipedExiste <- doesFileExist iped
+      compactadorExiste <- doesFileExist compactador
       pastaExiste <- doesDirectoryExist (cfgPastaDemandas cfg)
       problemasIni <- if paExiste then verificarConfigIni cfg else pure []
       let vazios = [ campo | (campo, valor) <- [ ("orquestrador", T.pack (cfgOrquestrador cfg))
@@ -129,6 +134,7 @@ carregarConfig caminho = do
           problemas = [ "o campo \"" <> campo <> "\" está vazio" | campo <- vazios ]
                    <> [ "o executável do campo \"pa\" não existe: " <> T.pack pa | not paExiste ]
                    <> [ "o executável do campo \"iped\" não existe: " <> T.pack iped | not ipedExiste ]
+                   <> [ "o executável do campo \"compactador\" não existe: " <> T.pack compactador | not compactadorExiste ]
                    <> [ "a pasta do campo \"pastaDemandas\" não existe: " <> T.pack (cfgPastaDemandas cfg)
                       | not pastaExiste ]
                    <> problemasIni
