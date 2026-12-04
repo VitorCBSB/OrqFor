@@ -7,8 +7,8 @@
 --
 -- > demanda-<id>_<data de criação>\
 -- >     2_Processados_Cellebrite\    saída do Physical Analyzer, com o .ufdr
--- >     3_Processados_IPED\          saída do IPED
---
+-- >     3_Processados_IPED\          saída do IPED, com a lista de arquivos
+-- >                                  (FileList.csv ou Lista de Arquivos.csv) e o .sha256 dela--
 -- A saída padrão e a de erro dos dois programas vão para o log da demanda, em
 -- 'ambDirLogs'. Cada programa tem sucesso se termina com o código 0.
 module Execucao
@@ -17,7 +17,7 @@ module Execucao
 
 import Control.Concurrent.STM (atomically, writeTVar)
 import qualified Control.Exception as EX
-import Control.Monad (forM)
+import Control.Monad (filterM, forM)
 import qualified Data.ByteString as BS
 import Data.Char (toLower)
 import Data.Text (Text)
@@ -36,6 +36,7 @@ import Ambiente
 import CapturaTela (capturarTela)
 import ConfigIni (gravarIni, lerIni)
 import ConfigWorker (ConfigWorker (..), Programa (..))
+import HashArquivo (gravarArquivoSha256)
 import Domain.Protocol
 import Domain.Types
 import Log (exibirDemanda, registrar)
@@ -92,6 +93,22 @@ executarDemanda amb demanda = do
             anotar ("captura da tela falhou: " <> e)
             pure (Left e)
 
+      -- Hash da lista de arquivos gerada pelo IPED, para a conferência posterior
+      -- da integridade do processamento.
+      gravarHashListaIped saidaIped = do
+        existentes <- filterM (doesFileExist . (saidaIped </>)) nomesListaIped
+        case existentes of
+          [] -> pure (Left ("O IPED terminou, mas não gerou a lista de arquivos em " <> T.pack saidaIped
+                            <> " (procurada como " <> T.intercalate " e " (map T.pack nomesListaIped) <> ")."))
+          nomeLista : _ -> do
+            let arquivo = saidaIped </> nomeLista
+            r <- tentar (gravarArquivoSha256 arquivo)
+            case r of
+              Left e -> pure (Left ("Não foi possível gravar o hash de " <> T.pack arquivo <> ": " <> T.pack (show e)))
+              Right hash -> do
+                anotar ("SHA-256 de " <> T.pack arquivo <> ": " <> hash <> " (gravado em " <> T.pack nomeLista <> ".sha256)")
+                pure (Right ())
+
       -- 'codigoRecusa': código de saída que indica problema de ambiente, se o
       -- programa tiver um. 'capturar': se a tela é capturada quando o programa
       -- falha (só faz sentido para programas com interface gráfica).
@@ -132,7 +149,8 @@ executarDemanda amb demanda = do
           comoFalha (localizarUfdr pasta nomeUfdr) >>? \ufdr -> do
             anotar ("UFDR gerado: " <> T.pack ufdr)
             etapa ExecutandoIPED
-            rodar "IPED" iped pasta ["-d", ufdr, "-o", pasta </> subpastaProcessadosIPED] Nothing False
+            rodar "IPED" iped pasta ["-d", ufdr, "-o", pasta </> subpastaProcessadosIPED] Nothing False >>? \() ->
+              comoFalha (gravarHashListaIped (pasta </> subpastaProcessadosIPED))
 
     case resultado of
       Left e -> falhar ("Erro inesperado na execução: " <> T.pack (show e))
@@ -142,6 +160,11 @@ executarDemanda amb demanda = do
         anotar "processamento concluído."
         -- Relativo à pasta de demandas: o orquestrador o resolve com a raiz dele
         reportar (DemandaConcluida did (CaminhoCompartilhado (T.pack nome)))
+
+-- | Nomes da lista de arquivos que o IPED grava na pasta de saída, conforme o
+-- idioma em que ele roda. Vale o primeiro que existir.
+nomesListaIped :: [FilePath]
+nomesListaIped = ["FileList.csv", "Lista de Arquivos.csv"]
 
 -- | Por que a execução parou antes do fim.
 data Desfecho
