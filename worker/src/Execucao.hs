@@ -181,7 +181,7 @@ executarDemanda amb demanda = do
           comoFalha (localizarUfdr pasta nomeUfdr) >>? \ufdr -> do
             anotar ("UFDR gerado: " <> T.pack ufdr)
             etapa ExecutandoIPED
-            rodar "IPED" iped pasta ["-d", ufdr, "-o", pasta </> subpastaProcessadosIPED] opcoesPadrao >>? \() ->
+            rodar "IPED" iped pasta ["-d", ufdr, "-o", pasta </> subpastaProcessadosIPED, "--portable"] opcoesPadrao >>? \() ->
               comoFalha (gravarHashListaIped (pasta </> subpastaProcessadosIPED)) >>? \() -> do
                 etapa Compactando
                 compactar

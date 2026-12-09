@@ -48,7 +48,7 @@ data ConfigWorker = ConfigWorker
     -- config.ini do script precisa estar na mesma pasta. Roda nessa pasta.
   , cfgIped          :: Programa
     -- ^ Programa do IPED (ex.: iped.exe, ou java com "-jar" e o iped.jar nos
-    -- argumentos). O worker acrescenta "-d <ufdr> -o <saída>".
+    -- argumentos). O worker acrescenta "-d <ufdr> -o <saída> --portable".
   , cfgCompactador   :: Programa
     -- ^ 7-Zip de linha de comando (7z.exe), que compacta os resultados
   , cfgPastaDemandas :: FilePath
