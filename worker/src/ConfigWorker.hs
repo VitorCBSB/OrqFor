@@ -13,8 +13,6 @@ module ConfigWorker
   ) where
 
 import qualified Data.Aeson as Aeson
-import qualified Data.ByteString.Lazy as BL
-import Data.Char (toLower)
 import Data.Text (Text)
 import qualified Data.Text as T
 import GHC.Generics (Generic)
@@ -22,6 +20,7 @@ import System.Directory (doesDirectoryExist, doesFileExist)
 import System.FilePath ((</>))
 
 import ConfigIni (lerIni)
+import ConfigJson (lerConfigJson, opcoesConfig)
 import Domain.Types (WorkerId (..))
 import ScriptPA (ajustarConfigIni, caminhoConfigIni)
 import Util (tentar)
@@ -74,26 +73,15 @@ data Resolucao = Resolucao
   , altura  :: Int
   } deriving (Show, Eq, Generic)
 
--- | Campos do JSON: nome do campo sem o prefixo (ex.: cfgWorkerId -> workerId).
--- Campos desconhecidos são recusados, para que um erro de digitação não passe
--- despercebido.
-opcoesJson :: String -> Aeson.Options
-opcoesJson prefixo = Aeson.defaultOptions
-  { Aeson.fieldLabelModifier = minusculaInicial . drop (length prefixo)
-  , Aeson.rejectUnknownFields = True
-  }
-  where
-    minusculaInicial (c : cs) = toLower c : cs
-    minusculaInicial [] = []
-
+-- | Campos do JSON: ver 'opcoesConfig' (ex.: cfgWorkerId -> workerId).
 instance Aeson.FromJSON ConfigWorker where
-  parseJSON = Aeson.genericParseJSON (opcoesJson "cfg")
+  parseJSON = Aeson.genericParseJSON (opcoesConfig "cfg")
 
 instance Aeson.FromJSON Programa where
-  parseJSON = Aeson.genericParseJSON (opcoesJson "prog")
+  parseJSON = Aeson.genericParseJSON (opcoesConfig "prog")
 
 instance Aeson.FromJSON Resolucao where
-  parseJSON = Aeson.genericParseJSON (opcoesJson "")
+  parseJSON = Aeson.genericParseJSON (opcoesConfig "")
 
 -- | Lê e valida o arquivo de configuração. Em caso de problema, devolve uma
 -- mensagem que explica o que corrigir.
@@ -102,21 +90,8 @@ instance Aeson.FromJSON Resolucao where
 -- aparecesse na execução faria o worker aceitar e falhar cada demanda,
 -- esvaziando a fila para ERRO.
 carregarConfig :: FilePath -> IO (Either Text ConfigWorker)
-carregarConfig caminho = do
-  conteudo <- tentar (BL.readFile caminho)
-  case conteudo of
-    Left e -> pure $ Left $
-      "Não foi possível ler o arquivo de configuração " <> T.pack caminho <> ": " <> T.pack (show e)
-    Right bytes -> case Aeson.eitherDecode (semBom bytes) of
-      Left erro -> pure $ Left $
-        "Arquivo de configuração " <> T.pack caminho <> " inválido: " <> T.pack erro
-      Right cfg -> validar cfg
+carregarConfig caminho = lerConfigJson caminho >>= either (pure . Left) validar
   where
-    -- O Bloco de Notas e o PowerShell 5 gravam UTF-8 com BOM, que o aeson não aceita.
-    semBom bytes
-      | BL.take 3 bytes == BL.pack [0xEF, 0xBB, 0xBF] = BL.drop 3 bytes
-      | otherwise = bytes
-
     validar cfg = do
       let pa = progExecutavel (cfgPa cfg)
           iped = progExecutavel (cfgIped cfg)

@@ -9,6 +9,7 @@ library
         Domain.Types
         Domain.Protocol
         Domain.Pastas
+        ConfigJson
         Configuracao
         Diretorios
         Util
