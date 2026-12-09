@@ -5,6 +5,11 @@ module Web.Views.NovaDemanda (
   formularioDemanda
 ) where
 
+import Control.Monad (forM_)
+import Data.Text (Text)
+import qualified Data.Text as T
+
+import Domain.Types (IPEDProfile, codigoPerfil)
 import Web.Views.Layout
 import Lucid
 import Lucid.Base (makeAttribute)
@@ -40,14 +45,17 @@ formularioDemanda =
         div_ [class_ "grid"] $ do
           label_ [for_ "perfilIPED"] $ do
             "Perfil IPED"
-            select_ [id_ "perfilIPED", name_ "perfilIPED"] $ do
-              option_ [value_ "default"] "Default"
-              option_ [value_ "blind"] "Blind"
-              option_ [value_ "fastmode"] "Fastmode"
-              option_ [value_ "forensic"] "Forensic"
-              option_ [value_ "pedo"] "Pedo"
-              option_ [value_ "triage"] "Triage"
+            select_ [id_ "perfilIPED", name_ "perfilIPED"] $
+              forM_ [minBound .. maxBound] $ \perfil ->
+                option_ [value_ (codigoPerfil perfil)] (toHtml (rotuloPerfil perfil))
 
         campoCheckbox "Demanda Urgente (priorizar na fila de processamento)" "urgente" False
 
       button_ [type_ "submit"] "Enviar para Fila"
+
+-- | Nome exibido no formulário: o nome do perfil com a inicial maiúscula
+-- (ex.: "forensic" -> "Forensic").
+rotuloPerfil :: IPEDProfile -> Text
+rotuloPerfil perfil = T.toUpper (T.take 1 codigo) <> T.drop 1 codigo
+  where
+    codigo = codigoPerfil perfil

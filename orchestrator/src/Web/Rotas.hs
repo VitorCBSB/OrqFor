@@ -14,7 +14,7 @@ import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Lazy as TL
 import Data.Time (getCurrentTime)
 import Lucid (renderText)
-import Network.HTTP.Types.Status (status404)
+import Network.HTTP.Types.Status (status400, status404)
 import Network.HTTP.Types.URI (renderSimpleQuery)
 import System.Directory (doesFileExist)
 import Web.Scotty
@@ -91,13 +91,16 @@ routes state = do
           , usuarioMatricula = Matricula (T.strip matricula)
           , usuarioEmail     = Email (T.strip email)
           }
-        config  = ConfigProcessamento
-          { perfilIPED   = readPerfilIPED perfil
-          }
 
-    agora <- liftIO getCurrentTime
-    _ <- liftIO $ inserirDemandaDB (stDb state) solicitante config urgente (SolicitacaoPericial spNum spAno) agora
-    redirect "/"
+    case perfilDoCodigo (T.strip perfil) of
+      Nothing -> do
+        status status400
+        text ("Perfil do IPED desconhecido: " <> TL.fromStrict perfil)
+      Just perfilEscolhido -> do
+        let config = ConfigProcessamento { perfilIPED = perfilEscolhido }
+        agora <- liftIO getCurrentTime
+        _ <- liftIO $ inserirDemandaDB (stDb state) solicitante config urgente (SolicitacaoPericial spNum spAno) agora
+        redirect "/"
 
   where
     dadosWorkers = (,) <$> listarWorkersDB (stDb state) <*> atomically (estadosWorkersConectadosSTM state)
@@ -121,11 +124,3 @@ urlDaPagina filtro =
 lerCheckbox :: T.Text -> ActionM Bool
 lerCheckbox nome = isJust . lookup nome <$> formParams
 
-readPerfilIPED :: T.Text -> IPEDProfile
-readPerfilIPED "default" = IPEDDefault
-readPerfilIPED "blind" = Blind
-readPerfilIPED "fastmode" = Fastmode
-readPerfilIPED "forensic" = Forensic
-readPerfilIPED "pedo" = Pedo
-readPerfilIPED "triage" = Triage
-readPerfilIPED str = error $ "Perfil IPED desconhecido: " <> (T.unpack str)

@@ -211,13 +211,8 @@ executarDemanda amb demanda = do
 -- | Perfil de processamento do IPED escolhido no formulário. O perfil padrão
 -- é o que o IPED usa quando nenhum é informado.
 argumentosPerfilIped :: IPEDProfile -> [String]
-argumentosPerfilIped perfil = case perfil of
-  IPEDDefault -> []
-  Blind -> ["-profile", "blind"]
-  Fastmode -> ["-profile", "fastmode"]
-  Forensic -> ["-profile", "forensic"]
-  Pedo -> ["-profile", "pedo"]
-  Triage -> ["-profile", "triage"]
+argumentosPerfilIped IPEDDefault = []
+argumentosPerfilIped perfil = ["-profile", T.unpack (codigoPerfil perfil)]
 
 -- | Nomes da lista de arquivos que o IPED grava na pasta de saída, conforme o
 -- idioma em que ele roda. Vale o primeiro que existir.

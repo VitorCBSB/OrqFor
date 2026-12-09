@@ -1,6 +1,7 @@
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
+{-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE StrictData #-}
 
 module Domain.Types where
@@ -53,10 +54,25 @@ data IPEDProfile =
   | Forensic
   | Pedo
   | Triage
-  deriving stock (Show, Eq, Generic)
+  deriving stock (Show, Eq, Enum, Bounded, Generic)
 
 instance ToJSON IPEDProfile
 instance FromJSON IPEDProfile
+
+-- | Nome do perfil no IPED (opção -profile) e no formulário Web. É o único
+-- lugar que conhece esses nomes.
+codigoPerfil :: IPEDProfile -> Text
+codigoPerfil perfil = case perfil of
+  IPEDDefault -> "default"
+  Blind       -> "blind"
+  Fastmode    -> "fastmode"
+  Forensic    -> "forensic"
+  Pedo        -> "pedo"
+  Triage      -> "triage"
+
+-- | Perfil a partir do nome ('codigoPerfil'); Nothing se o nome não existe.
+perfilDoCodigo :: Text -> Maybe IPEDProfile
+perfilDoCodigo codigo = lookup codigo [ (codigoPerfil p, p) | p <- [minBound .. maxBound] ]
 
 -- | Configurações específicas do processamento (IPED)
 data ConfigProcessamento = ConfigProcessamento
