@@ -27,7 +27,7 @@ import AppState (AppState (..), estadosWorkersConectadosSTM)
 import Database (inserirDemandaDB, listarDemandasDB, listarWorkersDB)
 import Domain.Types
 import Filtro
-import LogsDemandas (caminhoLogsDemanda)
+import LogsDemandas (caminhoLogsDemanda, nomeDownloadLogs)
 
 routes :: AppState -> ScottyM ()
 routes state = do
@@ -68,7 +68,7 @@ routes state = do
       then do
         setHeader "Content-Type" "application/zip"
         setHeader "Content-Disposition"
-          ("attachment; filename=\"logs-demanda-" <> TL.pack (show (unDemandaId did)) <> ".zip\"")
+          ("attachment; filename=\"" <> TL.pack (nomeDownloadLogs did) <> "\"")
         file arquivo
       else do
         status status404

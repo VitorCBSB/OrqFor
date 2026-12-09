@@ -37,6 +37,7 @@ import System.IO
 import System.Process
 
 import Ambiente
+import ArquivosDemanda (arquivoCaptura, arquivoLogDemanda)
 import CapturaTela (capturarTela)
 import ConfigIni (gravarIni, lerIni)
 import ConfigWorker (ConfigWorker (..), Programa (..))
@@ -61,7 +62,7 @@ executarDemanda amb demanda = do
       iped = cfgIped cfg
       compactador = cfgCompactador cfg
       pasta = cfgPastaDemandas cfg </> nome
-      arquivoLog = ambDirLogs amb </> ("demanda-" <> show (unDemandaId did) <> ".log")
+      arquivoLog = arquivoLogDemanda (ambDirLogs amb) did
       anotar texto = registrar "Execução" ("Demanda " <> exibirDemanda did <> ": " <> texto)
 
       -- Grava em disco antes de enviar, para o resultado sobreviver a uma queda
@@ -90,8 +91,7 @@ executarDemanda amb demanda = do
       -- (ex.: por área de trabalho remota). Devolve o arquivo ou o motivo da falha.
       capturarTelaDaDemanda = do
         agora <- getZonedTime
-        let arquivo = ambDirLogs amb </> ("demanda-" <> show (unDemandaId did) <> "_"
-                        <> formatTime defaultTimeLocale "%Y%m%d-%H%M%S" agora <> ".png")
+        let arquivo = arquivoCaptura (ambDirLogs amb) did agora
         r <- capturarTela arquivo
         case r of
           Right () -> do

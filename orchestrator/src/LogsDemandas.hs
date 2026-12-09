@@ -4,6 +4,7 @@
 -- anterior (o log da demanda, dentro dele, acumula todas as tentativas).
 module LogsDemandas
   ( caminhoLogsDemanda
+  , nomeDownloadLogs
   , gravarLogsDemanda
   ) where
 
@@ -15,6 +16,10 @@ import Domain.Types (DemandaId (..))
 
 caminhoLogsDemanda :: FilePath -> DemandaId -> FilePath
 caminhoLogsDemanda dir (DemandaId did) = dir </> ("demanda-" <> show did <> ".zip")
+
+-- | Nome com que o navegador salva o pacote baixado.
+nomeDownloadLogs :: DemandaId -> String
+nomeDownloadLogs (DemandaId did) = "logs-demanda-" <> show did <> ".zip"
 
 -- | Grava num arquivo temporário e o renomeia, para que um download nunca
 -- receba um pacote pela metade.

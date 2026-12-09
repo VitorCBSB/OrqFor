@@ -36,6 +36,7 @@ import System.Exit (ExitCode (..))
 import System.FilePath (takeExtension, (</>))
 import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
 
+import ArquivosDemanda (arquivoLeiaMe, ehCapturaDaDemanda)
 import ConfigWorker (Programa (..))
 import Domain.Types (DemandaId (..))
 import Pendentes (arquivoLogsPendentes)
@@ -60,7 +61,7 @@ montarPacoteLogs compactador dirLogs dirPendentes did inicio arquivoLog = do
             <> [ "Log do Physical Analyzer não encontrado: " <> m <> "." | Left m <- [logPA] ]
             <> [ "Log do IPED não encontrado: " <> m <> "." | Left m <- [logIped] ]
       arquivos = [ arquivoLog | existeLog ] <> capturas <> rights [logPA, logIped]
-      leiaMe = dirLogs </> ("demanda-" <> show (unDemandaId did) <> "_LEIA-ME.txt")
+      leiaMe = arquivoLeiaMe dirLogs did
       destino = arquivoLogsPendentes dirPendentes did
       temporario = destino <> ".tmp"
   -- UTF-8 com BOM, para o Bloco de Notas mostrar os acentos
@@ -88,11 +89,11 @@ montarPacoteLogs compactador dirLogs dirPendentes did inicio arquivoLog = do
       renameFile temporario destino
       pure (Right destino)
 
--- | Capturas de tela da demanda (ver "CapturaTela"): demanda-<id>_<data>.png.
+-- | Capturas de tela da demanda (ver "ArquivosDemanda").
 capturasDaDemanda :: FilePath -> DemandaId -> IO [FilePath]
-capturasDaDemanda dirLogs (DemandaId did) = do
+capturasDaDemanda dirLogs did = do
   nomes <- listDirectory dirLogs
-  pure [ dirLogs </> n | n <- nomes, ("demanda-" <> show did <> "_") `isPrefixOf` n, ".png" `isSuffixOf` n ]
+  pure [ dirLogs </> n | n <- nomes, ehCapturaDaDemanda did n ]
 
 -- | O .log mais recente em %APPDATA%\\Cellebrite Mobile Synchronization\\UFED
 -- Physical Analyzer\\Log-<versão>\\. A variável %APPDATA% já é a pasta Roaming
