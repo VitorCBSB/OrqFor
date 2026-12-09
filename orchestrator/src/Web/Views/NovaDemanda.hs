@@ -38,10 +38,6 @@ formularioDemanda =
           campoTexto "SP Número" "spNum" "Ex.: 3194" True
           campoTexto "SP Ano" "spAno" "Ex.: 2026" True
         div_ [class_ "grid"] $ do
-          campoCheckbox
-            "Exportar IPED"
-            "exportarIPED"
-            True
           label_ [for_ "perfilIPED"] $ do
             "Perfil IPED"
             select_ [id_ "perfilIPED", name_ "perfilIPED"] $ do

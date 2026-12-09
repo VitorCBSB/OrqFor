@@ -60,8 +60,7 @@ instance FromJSON IPEDProfile
 
 -- | Configurações específicas do processamento (IPED)
 data ConfigProcessamento = ConfigProcessamento
-  { exportarIPED :: Bool
-  , perfilIPED   :: IPEDProfile
+  { perfilIPED   :: IPEDProfile
   } deriving stock (Show, Eq, Generic)
 
 instance ToJSON ConfigProcessamento

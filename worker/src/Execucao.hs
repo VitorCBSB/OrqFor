@@ -181,7 +181,10 @@ executarDemanda amb demanda = do
           comoFalha (localizarUfdr pasta nomeUfdr) >>? \ufdr -> do
             anotar ("UFDR gerado: " <> T.pack ufdr)
             etapa ExecutandoIPED
-            rodar "IPED" iped pasta ["-d", ufdr, "-o", pasta </> subpastaProcessadosIPED, "--portable"] opcoesPadrao >>? \() ->
+            rodar "IPED" iped pasta
+              (["-d", ufdr, "-o", pasta </> subpastaProcessadosIPED, "--portable"]
+                <> argumentosPerfilIped (perfilIPED (demandaConfig demanda)))
+              opcoesPadrao >>? \() ->
               comoFalha (gravarHashListaIped (pasta </> subpastaProcessadosIPED)) >>? \() -> do
                 etapa Compactando
                 compactar
@@ -204,6 +207,17 @@ executarDemanda amb demanda = do
         reportar (DemandaConcluida did (CaminhoCompartilhado (T.pack nome)))
 
     mapM_ (enviarLogsSePossivel amb did) arquivoPacote
+
+-- | Perfil de processamento do IPED escolhido no formulário. O perfil padrão
+-- é o que o IPED usa quando nenhum é informado.
+argumentosPerfilIped :: IPEDProfile -> [String]
+argumentosPerfilIped perfil = case perfil of
+  IPEDDefault -> []
+  Blind -> ["-profile", "blind"]
+  Fastmode -> ["-profile", "fastmode"]
+  Forensic -> ["-profile", "forensic"]
+  Pedo -> ["-profile", "pedo"]
+  Triage -> ["-profile", "triage"]
 
 -- | Nomes da lista de arquivos que o IPED grava na pasta de saída, conforme o
 -- idioma em que ele roda. Vale o primeiro que existir.

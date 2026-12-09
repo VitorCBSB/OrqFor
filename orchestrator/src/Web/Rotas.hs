@@ -85,7 +85,6 @@ routes state = do
     spNum     <- formParam "spNum"
     spAno     <- formParam "spAno"
     urgente   <- lerCheckbox "urgente"
-    exportar  <- lerCheckbox "exportarIPED"
 
     let solicitante = Usuario
           { usuarioNome      = T.strip nome
@@ -93,8 +92,7 @@ routes state = do
           , usuarioEmail     = Email (T.strip email)
           }
         config  = ConfigProcessamento
-          { exportarIPED = exportar
-          , perfilIPED   = readPerfilIPED perfil
+          { perfilIPED   = readPerfilIPED perfil
           }
 
     agora <- liftIO getCurrentTime
