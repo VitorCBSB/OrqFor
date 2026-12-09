@@ -94,24 +94,25 @@ capturasDaDemanda dirLogs (DemandaId did) = do
   nomes <- listDirectory dirLogs
   pure [ dirLogs </> n | n <- nomes, ("demanda-" <> show did <> "_") `isPrefixOf` n, ".png" `isSuffixOf` n ]
 
--- | O .txt mais recente em %APPDATA%\\Cellebrite Mobile Synchronization\\UFED
--- Physical Analyzer\\Log-<versão>\\. Todas as pastas Log-* são consultadas,
--- porque o nome muda quando o Physical Analyzer é atualizado.
+-- | O .log mais recente em %APPDATA%\\Cellebrite Mobile Synchronization\\UFED
+-- Physical Analyzer\\Log-<versão>\\. A variável %APPDATA% já é a pasta Roaming
+-- (C:\\Users\\<usuário>\\AppData\\Roaming). Todas as pastas Log-* são
+-- consultadas, porque o nome muda quando o Physical Analyzer é atualizado.
 localizarLogPA :: UTCTime -> IO (Either Text FilePath)
 localizarLogPA inicio = do
-  mAppData <- lookupEnv "APPDATA"
-  case mAppData of
+  mRoaming <- lookupEnv "APPDATA"
+  case mRoaming of
     Nothing -> pure (Left "a variável APPDATA não está definida")
-    Just appData -> do
-      let base = appData </> "Cellebrite Mobile Synchronization" </> "UFED Physical Analyzer"
+    Just roaming -> do
+      let base = roaming </> "Cellebrite Mobile Synchronization" </> "UFED Physical Analyzer"
       existe <- doesDirectoryExist base
       if not existe
         then pure (Left (T.pack base <> " não existe"))
         else do
           pastas <- filterM doesDirectoryExist . map (base </>) . filter ("Log-" `isPrefixOf`) =<< listDirectory base
           candidatos <- concat <$> forM pastas (\p ->
-            map (p </>) . filter ((== ".txt") . map toLower . takeExtension) <$> listDirectory p)
-          maybe (Left ("nenhum .txt em " <> T.pack (base </> "Log-*") <> " foi modificado depois do início da demanda"))
+            map (p </>) . filter ((== ".log") . map toLower . takeExtension) <$> listDirectory p)
+          maybe (Left ("nenhum .log em " <> T.pack (base </> "Log-*") <> " foi modificado depois do início da demanda"))
                 Right
             <$> maisRecenteDesde inicio candidatos
 
