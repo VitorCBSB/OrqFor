@@ -28,7 +28,7 @@ formularioDemanda =
             [ type_ "email"
             , id_ "usuarioEmail"
             , name_ "usuarioEmail"
-            , placeholder_ "maria.silva@org.gov.br"
+            , placeholder_ "maria.silva@mpf.mp.br"
             , makeAttribute "required" ""
             ]
 
