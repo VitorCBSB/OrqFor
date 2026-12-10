@@ -27,6 +27,7 @@ library
         LogsDemandas
         Migracoes
         Reconciliacao
+        ValidacaoDemanda
         SituacaoWorker
         Ws
         Web.Estaticos

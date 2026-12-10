@@ -5,15 +5,9 @@
 -- resultados e envio do resultado ao orquestrador. Cada etapa fica num módulo
 -- de "Etapas"; aqui ficam a sequência delas e o que acontece ao fim.
 --
--- Cada demanda ganha uma pasta dentro de "pastaDemandas":
---
--- > demanda-<id>_<data de criação>\
--- >     2_Processados_Cellebrite\    saída do Physical Analyzer, com o .ufdr
--- >     3_Processados_IPED\          saída do IPED, com a lista de arquivos
--- >                                  (FileList.csv ou Lista de Arquivos.csv) e o .sha256 dela
--- >     Dados_Processados.7z         as duas pastas acima, compactadas com senha
--- >     Dados_Processados.7z.sha256  o hash SHA-256 do .7z
--- >     Dados_Processados_senha.txt  a senha do .7z
+-- Tudo é feito na pasta compartilhada (ver "Domain.Pastas"): a extração é lida
+-- de Demandas\<caminho informado> e os resultados vão para
+-- Processados\SP_<ano>_<número>, uma pasta que precisa estar vazia.
 --
 -- A saída padrão e a de erro dos programas vão para o log da demanda, em
 -- 'ambDirLogs' (ver "Etapas.Programa").
@@ -25,13 +19,15 @@ import Control.Concurrent.STM (atomically, writeTVar)
 import qualified Control.Exception as EX
 import Data.Text (Text)
 import qualified Data.Text as T
-import Data.Time (defaultTimeLocale, formatTime, getCurrentTime, getTimeZone, utcToLocalTime)
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, listDirectory, removeDirectory)
+import Control.Monad (forM_, when)
+import Data.Time (getCurrentTime)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeDirectory)
 import System.FilePath ((</>))
 
 import Ambiente
 import ArquivosDemanda (arquivoLogDemanda)
 import ConfigWorker (ConfigWorker (..))
+import Domain.Pastas (arquivoEvidencia, caminhoDoResultado, caminhoLocal)
 import Domain.Protocol
 import Domain.Types
 import Etapas.Compactacao (compactarResultados)
@@ -46,16 +42,18 @@ import Util (tentar)
 executarDemanda :: Ambiente -> Demanda -> IO ()
 executarDemanda amb demanda = do
   inicio <- getCurrentTime
-  nome <- nomeDaPasta demanda
   let did = demandaId demanda
       cfg = ambConfig amb
+      raiz = cfgPastaCompartilhada cfg
+      resultado = caminhoDoResultado (demandaSP demanda)
       ctx = Contexto
         { ctxAmbiente = amb
         , ctxDemanda = demanda
-        , ctxPasta = cfgPastaDemandas cfg </> nome
+        , ctxPasta = caminhoLocal raiz resultado
         , ctxArquivoLog = arquivoLogDemanda (ambDirLogs amb) did
         }
       pasta = ctxPasta ctx
+      evidencia = caminhoLocal raiz (demandaEntrada demanda) </> arquivoEvidencia
 
       -- Grava em disco antes de enviar, para o resultado sobreviver a uma queda
       -- de conexão (ver módulo 'Pendentes').
@@ -78,13 +76,17 @@ executarDemanda amb demanda = do
   -- O 'finally' garante a volta a Livre em qualquer saída, inclusive exceções
   -- assíncronas (ex.: killThread), para o worker nunca ficar preso em Ocupada.
   (`EX.finally` atomically (writeTVar (ambEstado amb) Livre)) $ do
-    anotar ctx ("pasta " <> T.pack pasta <> ", log em " <> T.pack (ctxArquivoLog ctx))
+    anotar ctx ("entrada " <> T.pack evidencia <> ", resultados em " <> T.pack pasta
+                <> ", log em " <> T.pack (ctxArquivoLog ctx))
 
     -- Exceções (ex.: config.ini bloqueado, executável removido depois da
     -- inicialização) são capturadas e viram falha.
-    resultado <- tentar $
+    desfecho <- tentar $
+      -- Antes de criar qualquer coisa, para não deixar uma pasta de resultado
+      -- vazia por causa de um caminho errado
+      comoFalha (verificarEntrada evidencia) >>? \() ->
       comoFalha (prepararPasta pasta) >>? \() ->
-      executarPA ctx >>? \ufdr ->
+      executarPA ctx evidencia >>? \ufdr ->
       executarIPED ctx ufdr >>? \() ->
       compactarResultados ctx
 
@@ -96,45 +98,53 @@ executarDemanda amb demanda = do
       Right (Left e) -> Nothing <$ anotar ctx ("os logs não puderam ser reunidos: " <> e)
       Left e -> Nothing <$ anotar ctx ("os logs não puderam ser reunidos: " <> T.pack (show e))
 
-    case resultado of
+    case desfecho of
       Left e -> falhar ("Erro inesperado na execução: " <> T.pack (show e))
       Right (Left (Falha motivo)) -> falhar motivo
       Right (Left (Recusa motivo)) -> recusar motivo
       Right (Right ()) -> do
         anotar ctx "processamento concluído."
-        -- Relativo à pasta de demandas: o orquestrador o resolve com a raiz dele
-        reportar (DemandaConcluida did (CaminhoCompartilhado (T.pack nome)))
+        -- Relativo à raiz da pasta compartilhada: o orquestrador o resolve com a raiz dele
+        reportar (DemandaConcluida did resultado)
 
     mapM_ (enviarLogsSePossivel amb did) arquivoPacote
 
--- | Ex.: demanda-12_20261130-101500, com a data de criação no horário local. A
--- data torna o nome único mesmo se os ids recomeçarem (banco recriado), e é
--- sempre a mesma para a demanda.
-nomeDaPasta :: Demanda -> IO FilePath
-nomeDaPasta demanda = do
-  let criada = demandaCriadaEm demanda
-  fuso <- getTimeZone criada
-  pure $ "demanda-" <> show (unDemandaId (demandaId demanda))
-    <> "_" <> formatTime defaultTimeLocale "%Y%m%d-%H%M%S" (utcToLocalTime fuso criada)
+-- | A extração a processar precisa existir. O orquestrador já confere isso no
+-- envio, mas a pasta pode ter mudado até a demanda começar.
+verificarEntrada :: FilePath -> IO (Either Text ())
+verificarEntrada evidencia = do
+  existe <- doesFileExist evidencia
+  pure $ if existe
+    then Right ()
+    else Left ("A extração a processar não existe: " <> T.pack evidencia <> ".")
 
--- | Cria a pasta da demanda. Uma pasta que já tenha conteúdo não é usada, para
--- nunca gravar por cima de um processamento anterior.
+-- | Cria a pasta de resultados. Uma pasta que já tenha conteúdo não é usada,
+-- para nunca gravar por cima de um processamento anterior.
 prepararPasta :: FilePath -> IO (Either Text ())
 prepararPasta pasta = do
   existe <- doesDirectoryExist pasta
   conteudo <- if existe then listDirectory pasta else [] <$ createDirectoryIfMissing True pasta
   pure $ if null conteudo
     then Right ()
-    else Left ("a pasta da demanda já existe e não está vazia: " <> T.pack pasta)
+    else Left ("A pasta de resultados já existe e não está vazia: " <> T.pack pasta
+               <> ". Ela não é usada, para não misturar resultados de processamentos diferentes.")
 
--- | Remove a pasta da demanda se ela estiver vazia, para que a próxima
--- tentativa (talvez em outro worker) não a encontre já existente.
+-- | Remove a pasta de resultados se ela só tiver pastas vazias (ex.: a do
+-- Physical Analyzer, criada antes de uma recusa), para que a próxima tentativa
+-- (talvez em outro worker) não a encontre ocupada. Nenhum arquivo é apagado.
 removerSeVazia :: FilePath -> IO ()
 removerSeVazia pasta = do
-  r <- tentar $ do
-    existe <- doesDirectoryExist pasta
-    vazia <- if existe then null <$> listDirectory pasta else pure False
-    if vazia then removeDirectory pasta else pure ()
+  r <- tentar (removerPastasVazias pasta)
   case r of
     Left e -> registrar "Execução" ("não foi possível remover a pasta vazia " <> T.pack pasta <> ": " <> T.pack (show e))
     Right () -> pure ()
+  where
+    removerPastasVazias dir = do
+      existe <- doesDirectoryExist dir
+      when existe $ do
+        itens <- listDirectory dir
+        forM_ itens $ \item -> do
+          ehPasta <- doesDirectoryExist (dir </> item)
+          when ehPasta (removerPastasVazias (dir </> item))
+        restantes <- listDirectory dir
+        when (null restantes) (removeDirectory dir)

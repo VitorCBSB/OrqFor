@@ -42,6 +42,9 @@ formularioDemanda =
         div_ [class_ "grid"] $ do
           campoTexto "SP Número" "spNum" "Ex.: 3194" True
           campoTexto "SP Ano" "spAno" "Ex.: 2026" True
+        campoTexto "Pasta a processar, dentro de Demandas (com o EvidenceCollection.ufdx)" "pastaEntrada"
+          "Ex.: SP_2026_3194\\Celular_01" True
+        p_ (small_ "Os resultados vão para Processados\\SP_<ano>_<número>.")
         div_ [class_ "grid"] $ do
           label_ [for_ "perfilIPED"] $ do
             "Perfil IPED"

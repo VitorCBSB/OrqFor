@@ -42,12 +42,14 @@ data AppState = AppState
   , stWorkersAtivos :: TVar (Map WorkerId ConexaoWorker)
   , stDirLogsDemandas :: FilePath
     -- ^ Pacotes de logs das demandas (ver "LogsDemandas")
+  , stPastaCompartilhada :: Maybe FilePath
+    -- ^ Raiz da pasta compartilhada, se configurada (ver "ConfigOrquestrador")
   }
 
-novoAppState :: DBPool -> FilePath -> IO AppState
-novoAppState pool dirLogs = do
+novoAppState :: DBPool -> FilePath -> Maybe FilePath -> IO AppState
+novoAppState pool dirLogs pastaCompartilhada = do
   workers <- newTVarIO Map.empty
-  pure (AppState pool workers dirLogs)
+  pure (AppState pool workers dirLogs pastaCompartilhada)
 
 -- | Registra a conexão do worker. Se já havia uma conexão registrada com o mesmo
 -- id, ela é substituída e devolvida, para que o chamador possa encerrá-la.

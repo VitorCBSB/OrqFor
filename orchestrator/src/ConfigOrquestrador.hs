@@ -16,20 +16,26 @@ import qualified Data.Aeson as Aeson
 import Data.Text (Text)
 import qualified Data.Text as T
 import GHC.Generics (Generic)
-import System.Directory (doesFileExist)
+import System.Directory (doesDirectoryExist, doesFileExist)
 import System.FilePath (isRelative, normalise, takeDirectory, (</>))
 
 import ConfigJson (lerConfigJson, opcoesConfig)
 import Diretorios (Diretorios (..))
+import Domain.Pastas (pastaEntradas, pastaResultados)
 
 -- | Exemplo de arquivo (orquestrador.json):
 --
 -- > {
--- >   "banco": "/var/lib/orquestrador-forense/orquestrador.db"
+-- >   "banco": "/var/lib/orquestrador-forense/orquestrador.db",
+-- >   "pastaCompartilhada": "/mnt/shared"
 -- > }
-newtype ConfigOrquestrador = ConfigOrquestrador
+data ConfigOrquestrador = ConfigOrquestrador
   { cfgBanco :: FilePath
     -- ^ Arquivo SQLite. Um caminho relativo é relativo à pasta do orquestrador.json.
+  , cfgPastaCompartilhada :: Maybe FilePath
+    -- ^ Raiz da pasta compartilhada, com as pastas Demandas e Processados (ver
+    -- "Domain.Pastas"). Opcional: sem ela, o caminho das demandas não é
+    -- conferido no envio do formulário, só quando o worker as executa.
   } deriving (Show, Generic)
 
 -- | De onde veio a configuração, para o log da inicialização.
@@ -55,13 +61,25 @@ obterConfig dirs informado = case informado of
       then fmap (, DoArquivo caminho) <$> carregarConfig caminho
       else pure $ Right (padrao, PadraoSemArquivo caminho)
   where
-    padrao = ConfigOrquestrador { cfgBanco = dirDados dirs </> "orquestrador.db" }
+    padrao = ConfigOrquestrador { cfgBanco = dirDados dirs </> "orquestrador.db", cfgPastaCompartilhada = Nothing }
 
 -- | Lê e valida o arquivo. Em caso de problema, devolve uma mensagem que explica
 -- o que corrigir.
 carregarConfig :: FilePath -> IO (Either Text ConfigOrquestrador)
-carregarConfig caminho = (>>= validar) <$> lerConfigJson caminho
+carregarConfig caminho = do
+  lido <- lerConfigJson caminho
+  case lido >>= validar of
+    Left erro -> pure (Left erro)
+    Right cfg -> maybe (pure (Right cfg)) (fmap (cfg <$) . conferirPastaCompartilhada) (cfgPastaCompartilhada cfg)
   where
+    conferirPastaCompartilhada raiz = do
+      let subpastas = [ raiz </> T.unpack p | p <- [pastaEntradas, pastaResultados] ]
+      existem <- mapM doesDirectoryExist subpastas
+      pure $ case [ p | (p, False) <- zip subpastas existem ] of
+        [] -> Right ()
+        faltando -> Left $ "Configuração em " <> T.pack caminho <> ": o campo \"pastaCompartilhada\" precisa \
+          \apontar para a raiz da pasta compartilhada, mas não existe " <> T.intercalate " nem " (map T.pack faltando) <> "."
+
     validar cfg
       | null (cfgBanco cfg) = Left $
           "Configuração em " <> T.pack caminho <> ": o campo \"banco\" está vazio."

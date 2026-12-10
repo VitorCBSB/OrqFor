@@ -14,7 +14,9 @@ import Web.Views.Layout
 import Web.Views.Workers (fragmentoWorkers)
 
 import Database
-import Domain.Types (DemandaId (..), EstadoWorker, Matricula (..), WorkerId (..))
+import qualified Data.Text as T
+import Domain.Pastas (pastaEntradas)
+import Domain.Types (CaminhoCompartilhado (..), DemandaId (..), EstadoWorker, Matricula (..), WorkerId (..))
 import Filtro
 import Log (exibirDemanda)
 
@@ -109,7 +111,10 @@ fragmentoListaDemandas _ (total, demandas) = do
           then span_ [style_ "margin-left: 0.5rem; color: #c62828; font-weight: bold"] "[URGENTE]"
           else pure ()
       td_ $ toHtml (drUsuarioNome d <> " (" <> unMatricula (drMatricula d) <> ")")
-      td_ $ toHtml ((pack $ show $ drSPNum d) <> "/" <> (pack $ show $ drSPAno d))
+      td_ $ do
+        toHtml ((pack $ show $ drSPNum d) <> "/" <> (pack $ show $ drSPAno d))
+        br_ []
+        small_ (toHtml (exibirEntrada (drEntrada d)))
       td_ $ do
         toHtml (drEstadoDesc d)
         forM_ (drMensagemErro d) $ \mensagem -> do
@@ -131,3 +136,8 @@ iconeZip = toHtmlRaw
    \stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">\
    \<path d=\"M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z\"/><path d=\"M14 2v6h6\"/>\
    \<path d=\"M9 4h1M11 6h1M9 8h1M11 10h1M9 12h1\"/><rect x=\"9\" y=\"14\" width=\"3\" height=\"4\" rx=\"0.5\"/></svg>" :: Text)
+
+-- | Pasta de entrada como o perito a digitou: sem o "Demandas/" inicial.
+exibirEntrada :: CaminhoCompartilhado -> Text
+exibirEntrada (CaminhoCompartilhado caminho) =
+  maybe caminho id (T.stripPrefix (pastaEntradas <> "/") caminho)

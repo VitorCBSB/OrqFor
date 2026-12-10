@@ -58,7 +58,7 @@ main = do
       registrar "Configuração" erro
       exitFailure
   registrar "Configuração" $ "Lida de " <> T.pack caminhoConfig
-    <> "; pasta das demandas: " <> T.pack (cfgPastaDemandas cfg)
+    <> "; pasta compartilhada: " <> T.pack (cfgPastaCompartilhada cfg)
     <> case cfgResolucao cfg of
          Just (Resolucao l a) -> "; resolução exigida: " <> T.pack (show l) <> "x" <> T.pack (show a)
          Nothing -> "; resolução não verificada (campo \"resolucao\" ausente)"

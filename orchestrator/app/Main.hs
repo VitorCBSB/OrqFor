@@ -83,17 +83,20 @@ main = do
       exitFailure
   case optComando opts of
     -- Ao lado do banco, para ficarem juntos em backups e mudanças de servidor
-    Nothing -> iniciarServidor pool (takeDirectory (cfgBanco cfg) </> "logs-demandas")
+    Nothing -> iniciarServidor pool (takeDirectory (cfgBanco cfg) </> "logs-demandas") (cfgPastaCompartilhada cfg)
     Just comando -> executarComandoWorker pool comando >>= \case
       Right texto -> TIO.putStrLn texto
       Left erro -> do
         TIO.hPutStrLn stderr erro
         exitFailure
 
-iniciarServidor :: DBPool -> FilePath -> IO ()
-iniciarServidor pool dirLogsDemandas = do
+iniciarServidor :: DBPool -> FilePath -> Maybe FilePath -> IO ()
+iniciarServidor pool dirLogsDemandas pastaCompartilhada = do
+  registrar "Orquestrador" $ case pastaCompartilhada of
+    Just raiz -> "Pasta compartilhada em " <> T.pack raiz
+    Nothing -> "Sem pasta compartilhada configurada: o caminho das demandas não é conferido no envio"
   registrar "Orquestrador" $ "Logs das demandas em " <> T.pack dirLogsDemandas
-  state <- novoAppState pool dirLogsDemandas
+  state <- novoAppState pool dirLogsDemandas pastaCompartilhada
 
   registrar "Orquestrador" $ "Escutando HTTP e WebSocket em 0.0.0.0:" <> T.pack (show portaOrquestrador)
     <> " (protocolo versão " <> T.pack (show versaoProtocolo) <> ")"

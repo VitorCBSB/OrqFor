@@ -28,6 +28,7 @@ import Database (inserirDemandaDB, listarDemandasDB, listarWorkersDB)
 import Domain.Types
 import Filtro
 import LogsDemandas (caminhoLogsDemanda, nomeDownloadLogs)
+import ValidacaoDemanda (validarNovaDemanda)
 
 routes :: AppState -> ScottyM ()
 routes state = do
@@ -85,6 +86,7 @@ routes state = do
     spNum     <- formParam "spNum"
     spAno     <- formParam "spAno"
     urgente   <- lerCheckbox "urgente"
+    entradaDigitada <- formParam "pastaEntrada"
 
     let solicitante = Usuario
           { usuarioNome      = T.strip nome
@@ -98,9 +100,16 @@ routes state = do
         text ("Perfil do IPED desconhecido: " <> TL.fromStrict perfil)
       Just perfilEscolhido -> do
         let config = ConfigProcessamento { perfilIPED = perfilEscolhido }
-        agora <- liftIO getCurrentTime
-        _ <- liftIO $ inserirDemandaDB (stDb state) solicitante config urgente (SolicitacaoPericial spNum spAno) agora
-        redirect "/"
+            sp = SolicitacaoPericial spNum spAno
+        validacao <- liftIO $ validarNovaDemanda (stDb state) (stPastaCompartilhada state) sp entradaDigitada
+        case validacao of
+          Left motivo -> do
+            status status400
+            text (TL.fromStrict motivo)
+          Right entrada -> do
+            agora <- liftIO getCurrentTime
+            _ <- liftIO $ inserirDemandaDB (stDb state) solicitante config urgente sp entrada agora
+            redirect "/"
 
   where
     dadosWorkers = (,) <$> listarWorkersDB (stDb state) <*> atomically (estadosWorkersConectadosSTM state)

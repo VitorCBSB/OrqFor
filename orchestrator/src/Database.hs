@@ -11,6 +11,7 @@ module Database
   , inicializarBanco
   , inserirDemandaDB
   , listarDemandasDB
+  , demandaEmAndamentoDaSPDB
   , WorkerCadastrado (..)
   , buscarCadastroWorkerDB
   , listarWorkersDB
@@ -76,6 +77,8 @@ data DemandaResumo = DemandaResumo
     -- ^ Left com o erro de decodificação, se o config_json estiver ilegível
   , drSPNum         :: Int
   , drSPAno         :: Int
+  , drEntrada       :: CaminhoCompartilhado
+    -- ^ Pasta com a extração (Demandas/...)
   , drUrgente       :: Bool
   , drEstadoCodigo  :: Text
   , drEstadoDesc    :: Text
@@ -95,6 +98,7 @@ instance FromRow DemandaResumo where
     drUrgente      <- field
     drSPNum        <- field
     drSPAno        <- field
+    drEntrada      <- field
     drEstadoCodigo <- field
     drEstadoDesc   <- field
     drWorkerId     <- field
@@ -161,9 +165,10 @@ inserirDemandaDB
   -> ConfigProcessamento
   -> Bool
   -> SolicitacaoPericial
+  -> CaminhoCompartilhado
   -> UTCTime
   -> IO Demanda
-inserirDemandaDB pool usr@Usuario{..} cfg urgente sp agora = withDB pool $ \conn ->
+inserirDemandaDB pool usr@Usuario{..} cfg urgente sp entrada agora = withDB pool $ \conn ->
   withTransaction conn $ do
     -- Upsert do usuário solicitante
     execute conn
@@ -177,14 +182,15 @@ inserirDemandaDB pool usr@Usuario{..} cfg urgente sp agora = withDB pool $ \conn
 
     execute conn
       "INSERT INTO demandas \
-      \  (usuario_email, estado_id, config_json, urgente, sp_numero, sp_ano, submetida_em) \
-      \VALUES (?, ?, ?, ?, ?, ?, ?);"
+      \  (usuario_email, estado_id, config_json, urgente, sp_numero, sp_ano, pasta_entrada, submetida_em) \
+      \VALUES (?, ?, ?, ?, ?, ?, ?, ?);"
       ( usuarioEmail
       , EstadoNaFila
       , codificarConfig cfg
       , urgente
       , numero sp
       , ano sp
+      , entrada
       , agora
       )
 
@@ -194,6 +200,7 @@ inserirDemandaDB pool usr@Usuario{..} cfg urgente sp agora = withDB pool $ \conn
       , demandaSolicitante = usr
       , demandaConfig      = cfg
       , demandaSP          = sp
+      , demandaEntrada     = entrada
       , demandaUrgente     = urgente
       , demandaCriadaEm    = agora
       }
@@ -213,7 +220,7 @@ listarDemandasDB pool filtro = withDB pool $ \conn -> do
   linhas <- query conn
     ( "SELECT \
       \  d.id, u.nome, u.matricula, \
-      \  d.config_json, d.urgente, d.sp_numero, d.sp_ano, e.codigo, e.descricao, d.worker_id, d.mensagem_erro, d.submetida_em, \
+      \  d.config_json, d.urgente, d.sp_numero, d.sp_ano, d.pasta_entrada, e.codigo, e.descricao, d.worker_id, d.mensagem_erro, d.submetida_em, \
       \  d.logs_recebidos_em IS NOT NULL \
       \FROM demandas d \
       \JOIN usuarios u ON u.email = d.usuario_email \
@@ -227,6 +234,18 @@ listarDemandasDB pool filtro = withDB pool $ \conn -> do
         _        -> length linhas
   pure (total, linhas)
 
+-- | Demanda na fila ou em execução para a SP, se houver. Duas demandas da mesma
+-- SP gravariam os resultados na mesma pasta (ver "Domain.Pastas").
+demandaEmAndamentoDaSPDB :: DBPool -> SolicitacaoPericial -> IO (Maybe DemandaId)
+demandaEmAndamentoDaSPDB pool sp = withDB pool $ \conn -> do
+  let (condicao, parametrosEstado) = estadoEm "estado_id" estadosNaoConcluidos
+  rows <- query conn
+    ( "SELECT id FROM demandas WHERE sp_numero = ? AND sp_ano = ? AND " <> condicao <> " LIMIT 1;" )
+    ([toField (numero sp), toField (ano sp)] <> parametrosEstado)
+  pure $ case rows of
+    [Only did] -> Just did
+    _ -> Nothing
+
 -- | Monta o WHERE do filtro e os parâmetros correspondentes. Os valores digitados
 -- pelo usuário entram sempre como parâmetros (?), nunca no texto do SQL.
 clausulaFiltro :: FiltroDemandas -> (Query, [SQLData])
@@ -238,16 +257,17 @@ clausulaFiltro (FiltroDemandas busca situacao somenteUrgentes)
   where
     condicoes = catMaybes [condBusca, condSituacao, condUrgente]
 
-    -- Nome, matrícula ou "numero/ano" da SP contendo o texto. '%' e '_' digitados
-    -- são escapados para valerem como caracteres comuns no LIKE.
+    -- Nome, matrícula, "numero/ano" da SP ou pasta de entrada contendo o texto.
+    -- '%' e '_' digitados são escapados para valerem como caracteres comuns no LIKE.
     condBusca
       | T.null busca = Nothing
       | otherwise =
           let padrao = toField ("%" <> escaparLike busca <> "%")
           in Just ( "(u.nome LIKE ? ESCAPE '\\' \
                     \OR u.matricula LIKE ? ESCAPE '\\' \
-                    \OR (d.sp_numero || '/' || d.sp_ano) LIKE ? ESCAPE '\\')"
-                  , [padrao, padrao, padrao] )
+                    \OR (d.sp_numero || '/' || d.sp_ano) LIKE ? ESCAPE '\\' \
+                    \OR d.pasta_entrada LIKE ? ESCAPE '\\')"
+                  , [padrao, padrao, padrao, padrao] )
 
     condSituacao = estadoEm "d.estado_id" <$> case situacao of
       Todas        -> Nothing
@@ -324,7 +344,8 @@ data ProximaDemanda
 buscarProximaDemandaFilaDB :: DBPool -> IO (Maybe ProximaDemanda)
 buscarProximaDemandaFilaDB pool = withDB pool $ \conn -> do
   rows <- query conn
-    "SELECT d.id, u.nome, u.matricula, u.email, d.config_json, d.urgente, d.sp_numero, d.sp_ano, d.submetida_em \
+    "SELECT d.id, u.nome, u.matricula, u.email, d.config_json, d.urgente, d.sp_numero, d.sp_ano, d.submetida_em, \
+    \  d.pasta_entrada \
     \FROM demandas d \
     \JOIN usuarios u ON u.email = d.usuario_email \
     \WHERE d.estado_id = ? \
@@ -332,7 +353,7 @@ buscarProximaDemandaFilaDB pool = withDB pool $ \conn -> do
     \LIMIT 1;"
     (Only EstadoNaFila)
   pure $ case rows of
-    [(did, unome, umat, uemail, cfgTxt, urg, spNum, spAno, subEm)] -> Just $
+    [(did, unome, umat, uemail, cfgTxt, urg, spNum, spAno, subEm) :. Only entrada] -> Just $
       case decodificarConfig cfgTxt of
         Left erro -> ConfigIlegivel did (T.pack erro)
         Right cfg -> ProximaDemanda Demanda
@@ -340,6 +361,7 @@ buscarProximaDemandaFilaDB pool = withDB pool $ \conn -> do
           , demandaSolicitante = Usuario unome umat uemail
           , demandaConfig      = cfg
           , demandaSP          = SolicitacaoPericial spNum spAno
+          , demandaEntrada     = entrada
           , demandaUrgente     = urg
           , demandaCriadaEm    = subEm
           }

@@ -28,6 +28,7 @@ CREATE TABLE demandas (
     urgente            INTEGER NOT NULL DEFAULT 0,
     sp_numero          INTEGER NOT NULL,
     sp_ano             INTEGER NOT NULL,
+    pasta_entrada      TEXT NOT NULL,
     caminho_saida      TEXT,
     mensagem_erro      TEXT,
     submetida_em       TEXT NOT NULL,

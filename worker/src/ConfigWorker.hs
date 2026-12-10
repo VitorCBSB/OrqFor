@@ -22,7 +22,8 @@ import System.FilePath ((</>))
 import ConfigIni (lerIni)
 import ConfigJson (lerConfigJson, opcoesConfig)
 import Domain.Types (WorkerId (..))
-import ScriptPA (ajustarConfigIni, caminhoConfigIni)
+import Domain.Pastas (arquivoEvidencia, pastaEntradas, pastaResultados)
+import ScriptPA (AjustesScript (..), ajustarConfigIni, caminhoConfigIni)
 import Util (tentar)
 
 -- | Exemplo de arquivo (worker.json):
@@ -33,7 +34,7 @@ import Util (tentar)
 -- >   "pa":   { "executavel": "C:\\Users\\PA\\Desktop\\PA_Auto\\run_ahk.bat", "argumentos": [] },
 -- >   "iped": { "executavel": "C:\\IPED\\iped.exe", "argumentos": [] },
 -- >   "compactador": { "executavel": "C:\\Program Files\\7-Zip\\7z.exe", "argumentos": [] },
--- >   "pastaDemandas": "D:\\Demandas",
+-- >   "pastaCompartilhada": "\\\\servidor\\Compartilhado",
 -- >   "resolucao": { "largura": 1920, "altura": 1080 },
 -- >   "escala": 100
 -- > }
@@ -51,8 +52,9 @@ data ConfigWorker = ConfigWorker
     -- se o perfil escolhido não for o padrão, "-profile <perfil>".
   , cfgCompactador   :: Programa
     -- ^ 7-Zip de linha de comando (7z.exe), que compacta os resultados
-  , cfgPastaDemandas :: FilePath
-    -- ^ Pasta em que cada demanda ganha uma subpasta com os resultados
+  , cfgPastaCompartilhada :: FilePath
+    -- ^ Raiz da pasta compartilhada, com as pastas Demandas e Processados
+    -- (ver "Domain.Pastas")
   , cfgResolucao     :: Maybe Resolucao
     -- ^ Resolução de tela exigida pelo script. Com outra resolução, o worker se
     -- declara indisponível e não recebe demandas. Opcional: sem o campo, a
@@ -99,7 +101,9 @@ carregarConfig caminho = lerConfigJson caminho >>= either (pure . Left) validar
       paExiste <- doesFileExist pa
       ipedExiste <- doesFileExist iped
       compactadorExiste <- doesFileExist compactador
-      pastaExiste <- doesDirectoryExist (cfgPastaDemandas cfg)
+      let raiz = cfgPastaCompartilhada cfg
+          subpastas = [ raiz </> T.unpack p | p <- [pastaEntradas, pastaResultados] ]
+      subpastasExistem <- mapM doesDirectoryExist subpastas
       problemasIni <- if paExiste then verificarConfigIni cfg else pure []
       let vazios = [ campo | (campo, valor) <- [ ("orquestrador", T.pack (cfgOrquestrador cfg))
                                                 , ("workerId", unWorkerId (cfgWorkerId cfg)) ]
@@ -111,8 +115,10 @@ carregarConfig caminho = lerConfigJson caminho >>= either (pure . Left) validar
                    <> [ "o executável do campo \"pa\" não existe: " <> T.pack pa | not paExiste ]
                    <> [ "o executável do campo \"iped\" não existe: " <> T.pack iped | not ipedExiste ]
                    <> [ "o executável do campo \"compactador\" não existe: " <> T.pack compactador | not compactadorExiste ]
-                   <> [ "a pasta do campo \"pastaDemandas\" não existe: " <> T.pack (cfgPastaDemandas cfg)
-                      | not pastaExiste ]
+                   <> [ "a pasta " <> T.pack p <> " não existe (o campo \"pastaCompartilhada\" precisa apontar \
+                        \para a raiz da pasta compartilhada, com as pastas " <> pastaEntradas <> " e "
+                        <> pastaResultados <> ")"
+                      | (p, False) <- zip subpastas subpastasExistem ]
                    <> problemasIni
                    <> [ "a largura e a altura do campo \"resolucao\" precisam ser maiores que zero"
                       | resolucaoInvalida ]
@@ -126,6 +132,14 @@ carregarConfig caminho = lerConfigJson caminho >>= either (pure . Left) validar
 -- para as demandas (simula o ajuste, sem gravar).
 verificarConfigIni :: ConfigWorker -> IO [Text]
 verificarConfigIni cfg = do
+  -- Valores de exemplo, só ASCII: um caminho real com acentos é conferido na
+  -- execução da demanda
+  let raiz = cfgPastaCompartilhada cfg
+      exemplo = AjustesScript
+        { ajPastaResultado = raiz </> T.unpack pastaResultados </> "SP"
+        , ajExtracao = raiz </> T.unpack pastaEntradas </> "demanda" </> arquivoEvidencia
+        , ajExaminador = "examinador"
+        }
   let ini = caminhoConfigIni (progExecutavel (cfgPa cfg))
   existe <- doesFileExist ini
   if not existe
@@ -134,6 +148,6 @@ verificarConfigIni cfg = do
       r <- tentar (lerIni ini)
       pure $ case r of
         Left e -> [ "não foi possível ler " <> T.pack ini <> ": " <> T.pack (show e) ]
-        Right arquivo -> case ajustarConfigIni (cfgPastaDemandas cfg </> "demanda") arquivo of
+        Right arquivo -> case ajustarConfigIni exemplo arquivo of
           Left e -> [ T.pack ini <> ": " <> e ]
           Right _ -> []

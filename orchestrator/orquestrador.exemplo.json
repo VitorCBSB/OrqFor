@@ -1,3 +1,4 @@
 {
-  "banco": "/var/lib/orquestrador-forense/orquestrador.db"
+  "banco": "/var/lib/orquestrador-forense/orquestrador.db",
+  "pastaCompartilhada": "/mnt/shared"
 }

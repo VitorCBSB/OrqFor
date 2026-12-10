@@ -5,14 +5,16 @@
 --
 -- A codificação importa porque o AutoHotkey lê o .ini pela API do Windows
 -- (GetPrivateProfileString), que entende UTF-16 LE (com BOM) ou ANSI, mas não
--- UTF-8 sem BOM. Arquivos sem BOM são tratados byte a byte: as linhas não
--- alteradas são gravadas exatamente como estavam.
+-- UTF-8: um arquivo em UTF-8 é lido como ANSI, e os acentos chegam trocados ao
+-- script. Arquivos sem BOM são tratados byte a byte: as linhas não alteradas são
+-- gravadas exatamente como estavam.
 module ConfigIni
   ( ArquivoIni
   , lerIni
   , gravarIni
   , valorIni
   , comValores
+  , semChaves
   ) where
 
 import qualified Data.ByteString as BS
@@ -82,13 +84,14 @@ valorIni secao chave ini =
 -- ausentes são inseridas logo depois do cabeçalho da seção; uma seção ausente
 -- é acrescentada ao fim. O resto do arquivo não muda.
 --
--- Em arquivos sem BOM, os valores precisam ser ASCII: não há como saber se o
--- arquivo é ANSI ou UTF-8, e gravar um acento na codificação errada o corromperia.
+-- Fora do UTF-16, os valores precisam ser ASCII: o AutoHotkey leria os acentos
+-- trocados (ver o início do módulo).
 comValores :: Text -> [(Text, Text)] -> ArquivoIni -> Either Text ArquivoIni
 comValores secao pares ini
-  | iniCodificacao ini == Bytes, not (all (T.all isAscii . snd) pares) = Left
-      "o arquivo não está em UTF-16 e o valor a gravar tem caracteres fora do ASCII (ex.: acentos); \
-      \use uma pasta sem acentos ou salve o arquivo como UTF-16 LE (\"Unicode\" no Bloco de Notas)"
+  | iniCodificacao ini /= Utf16LE, not (all (T.all isAscii . snd) pares) = Left
+      "o arquivo não está em UTF-16 e o valor a gravar tem caracteres fora do ASCII (ex.: acentos), \
+      \que o AutoHotkey leria trocados; use um caminho sem acentos ou salve o arquivo como \
+      \UTF-16 LE (\"Unicode\" no Bloco de Notas)"
   | otherwise = Right ini { iniTexto = T.intercalate "\n" novasLinhas }
   where
     alvo = Just (dobrar secao)
@@ -116,6 +119,19 @@ comValores secao pares ini
       | s == alvo, Just k <- chaveDaLinha l, Just v <- lookup k paresDobrados =
           [T.takeWhile (/= '=') l <> "=" <> v <> snd (separarCR segmento)]
       | otherwise = [segmento]
+
+-- | Remove as linhas da seção cujas chaves satisfazem o critério. O critério
+-- recebe a chave normalizada (sem distinção de maiúsculas, ver 'dobrar'). O
+-- resto do arquivo não muda.
+semChaves :: Text -> (Text -> Bool) -> ArquivoIni -> ArquivoIni
+semChaves secao remover ini = ini { iniTexto = T.intercalate "\n" mantidas }
+  where
+    alvo = Just (dobrar secao)
+    mantidas =
+      [ segmento
+      | ((s, l), segmento) <- zip (linhasComSecao ini) (T.splitOn "\n" (iniTexto ini))
+      , not (s == alvo && maybe False remover (chaveDaLinha l))
+      ]
 
 -- | Cada linha (sem o "\r" final) com a seção em que está, já normalizada.
 -- A linha de cabeçalho é anotada com a própria seção.

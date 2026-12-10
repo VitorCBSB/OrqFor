@@ -17,16 +17,18 @@ import Ambiente (Ambiente (..))
 import ConfigIni (gravarIni, lerIni)
 import ConfigWorker (ConfigWorker (..), Programa (..))
 import Domain.Pastas (subpastaProcessadosPA)
-import Domain.Types (EtapaProcessamento (ExecutandoPA))
+import Domain.Types (Demanda (..), EtapaProcessamento (ExecutandoPA), Usuario (..))
 import Etapas.Contexto
 import Etapas.Programa
 import ScriptPA
 
--- | Devolve o caminho do UFDR gerado.
-executarPA :: Contexto -> Passo FilePath
-executarPA ctx =
-  comoFalha (configurarScriptPA pa pasta) >>? \nomeUfdr -> do
-    anotar ctx ("config.ini ajustado: SaveTo = " <> T.pack pasta <> ", ReportSubDir = " <> T.pack subpastaProcessadosPA)
+-- | Processa a extração informada (o EvidenceCollection.ufdx) e devolve o
+-- caminho do UFDR gerado.
+executarPA :: Contexto -> FilePath -> Passo FilePath
+executarPA ctx evidencia =
+  comoFalha (configurarScriptPA pa ajustes) >>? \nomeUfdr -> do
+    anotar ctx ("config.ini ajustado: SaveTo = " <> T.pack pasta <> ", ReportSubDir = " <> T.pack subpastaProcessadosPA
+                <> ", File1 = " <> T.pack evidencia <> ", ExaminerName = " <> ajExaminador ajustes)
     etapa ctx ExecutandoPA
     rodar ctx "Physical Analyzer" pa (takeDirectory (progExecutavel pa)) []
       opcoesPadrao { opCodigoRecusa = Just codigoSaidaProblemaAmbiente, opCapturarTela = True } >>? \() ->
@@ -36,14 +38,19 @@ executarPA ctx =
   where
     pa = cfgPa (ambConfig (ctxAmbiente ctx))
     pasta = ctxPasta ctx
+    ajustes = AjustesScript
+      { ajPastaResultado = pasta
+      , ajExtracao = evidencia
+      , ajExaminador = examinadorDoEmail (usuarioEmail (demandaSolicitante (ctxDemanda ctx)))
+      }
 
--- | Aponta a saída do script do Physical Analyzer para a pasta da demanda e
--- devolve o nome configurado do relatório UFDR (campo FileName).
-configurarScriptPA :: Programa -> FilePath -> IO (Either Text (Maybe Text))
-configurarScriptPA pa pasta = do
+-- | Ajusta o config.ini do script do Physical Analyzer para a demanda (ver
+-- 'ajustarConfigIni') e devolve o nome configurado do relatório UFDR (campo FileName).
+configurarScriptPA :: Programa -> AjustesScript -> IO (Either Text (Maybe Text))
+configurarScriptPA pa ajustes = do
   let ini = caminhoConfigIni (progExecutavel pa)
   arquivo <- lerIni ini
-  case ajustarConfigIni pasta arquivo of
+  case ajustarConfigIni ajustes arquivo of
     Left e -> pure (Left (T.pack ini <> ": " <> e))
     Right ajustado -> do
       gravarIni ini ajustado
@@ -51,7 +58,7 @@ configurarScriptPA pa pasta = do
 
 -- | Procura o UFDR gerado: primeiro onde o config.ini indica
 -- (2_Processados_Cellebrite\<FileName>.ufdr); se não estiver lá, qualquer .ufdr
--- dentro da pasta da demanda, desde que seja um só.
+-- dentro de 2_Processados_Cellebrite, desde que seja um só.
 localizarUfdr :: FilePath -> Maybe Text -> IO (Either Text FilePath)
 localizarUfdr pasta mNome = do
   let esperado = (\n -> pasta </> subpastaProcessadosPA </> comExtensaoUfdr (T.unpack n)) <$> mNome
@@ -59,11 +66,13 @@ localizarUfdr pasta mNome = do
   case esperado of
     Just caminho | achouEsperado -> pure (Right caminho)
     _ -> do
-      encontrados <- arquivosUfdr pasta
+      let saida = pasta </> subpastaProcessadosPA
+      existeSaida <- doesDirectoryExist saida
+      encontrados <- if existeSaida then arquivosUfdr saida else pure []
       pure $ case encontrados of
         [unico] -> Right unico
-        [] -> Left ("o Physical Analyzer terminou, mas nenhum arquivo .ufdr foi encontrado em " <> T.pack pasta)
-        varios -> Left ("mais de um arquivo .ufdr foi encontrado em " <> T.pack pasta <> ": "
+        [] -> Left ("o Physical Analyzer terminou, mas nenhum arquivo .ufdr foi encontrado em " <> T.pack saida)
+        varios -> Left ("mais de um arquivo .ufdr foi encontrado em " <> T.pack saida <> ": "
                          <> T.intercalate ", " (map T.pack varios))
   where
     comExtensaoUfdr n = if ehUfdr n then n else n <> ".ufdr"
