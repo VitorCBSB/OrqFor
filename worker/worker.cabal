@@ -13,6 +13,11 @@ executable worker
         CapturaTela
         ConfigIni
         ConfigWorker
+        Etapas.Compactacao
+        Etapas.Contexto
+        Etapas.IPED
+        Etapas.PA
+        Etapas.Programa
         Execucao
         HashArquivo
         PacoteLogs
