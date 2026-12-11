@@ -10,12 +10,16 @@
 -- > <raiz>\
 -- >     Demandas\<caminho informado pelo perito>\
 -- >         EvidenceCollection.ufdx      a extração a processar
--- >     Processados\SP_<ano>_<número>\
+-- >     Processados\SP_<ano>_<número>\<o mesmo caminho informado>\
 -- >         2_Processados_Cellebrite\    saída do Physical Analyzer, com o .ufdr
 -- >         3_Processados_IPED\          saída do IPED
 -- >         Dados_Processados.7z         as duas pastas acima, compactadas com senha
 -- >         Dados_Processados.7z.sha256  o hash SHA-256 do .7z
 -- >         Dados_Processados_senha.txt  a senha do .7z
+--
+-- Ex.: na SP 123/2026, Demandas\Foo\Celular_01 tem os resultados em
+-- Processados\SP_2026_123\Foo\Celular_01. Como o caminho inteiro é
+-- reproduzido, duas entradas diferentes nunca têm a mesma pasta de resultados.
 module Domain.Pastas
   ( pastaEntradas
   , pastaResultados
@@ -27,8 +31,14 @@ module Domain.Pastas
   , caminhoDaEntrada
   , caminhoDoResultado
   , caminhoLocal
+  , componentesCaminho
+  , juntarComponentes
+  , relativoAEntradas
+  , contidoEm
+  , sobrepostos
   ) where
 
+import Data.List (isPrefixOf)
 import Data.Text (Text)
 import qualified Data.Text as T
 import System.FilePath (joinPath, (</>))
@@ -73,18 +83,52 @@ caminhoDaEntrada digitado
   | null componentes = Left "Informe a pasta a processar."
   | absoluto = Left ("Informe o caminho a partir da pasta " <> pastaEntradas <> ", sem a unidade ou o servidor (ex.: SP_2026_3194\\Celular_01).")
   | ".." `elem` componentes = Left "O caminho não pode conter \"..\"."
-  | otherwise = Right (CaminhoCompartilhado (T.intercalate "/" (pastaEntradas : componentes)))
+  | otherwise = Right (juntarComponentes (pastaEntradas : componentes))
   where
+    -- O texto digitado é lido aceitando os dois separadores
     texto = T.replace "\\" "/" (T.strip digitado)
     absoluto = "/" `T.isPrefixOf` texto || ":" `T.isInfixOf` T.takeWhile (/= '/') texto
     componentes = filter (\c -> not (T.null c) && c /= ".") (map T.strip (T.splitOn "/" texto))
 
--- | Pasta dos resultados da SP: Processados/SP_<ano>_<número>.
-caminhoDoResultado :: SolicitacaoPericial -> CaminhoCompartilhado
-caminhoDoResultado sp = CaminhoCompartilhado
-  (pastaResultados <> "/SP_" <> T.pack (show (ano sp)) <> "_" <> T.pack (show (numero sp)))
+-- | Pasta dos resultados de uma entrada: Processados/SP_<ano>_<número>/ seguido
+-- do caminho da entrada a partir de Demandas.
+caminhoDoResultado :: SolicitacaoPericial -> CaminhoCompartilhado -> CaminhoCompartilhado
+caminhoDoResultado sp entrada =
+  juntarComponentes (pastaResultados : pastaDaSP : componentesCaminho (relativoAEntradas entrada))
+  where
+    pastaDaSP = "SP_" <> T.pack (show (ano sp)) <> "_" <> T.pack (show (numero sp))
+
+-- | O caminho sem o "Demandas" inicial (ex.: Demandas/Foo/Celular_01 ->
+-- Foo/Celular_01), como o perito o digitou.
+relativoAEntradas :: CaminhoCompartilhado -> CaminhoCompartilhado
+relativoAEntradas entrada = case componentesCaminho entrada of
+  primeiro : resto | primeiro == pastaEntradas -> juntarComponentes resto
+  _ -> entrada
+
+-- | Os nomes que formam o caminho. Com 'juntarComponentes', é o único lugar que
+-- conhece o separador de 'CaminhoCompartilhado', que é sempre "/", qualquer que
+-- seja o sistema de quem o lê: a conversão para o sistema local fica com
+-- 'caminhoLocal'.
+componentesCaminho :: CaminhoCompartilhado -> [Text]
+componentesCaminho = T.splitOn separador . unCaminho
+
+juntarComponentes :: [Text] -> CaminhoCompartilhado
+juntarComponentes = CaminhoCompartilhado . T.intercalate separador
+
+separador :: Text
+separador = "/"
+
+-- | Se o primeiro caminho é o segundo ou fica dentro dele. Maiúsculas e
+-- minúsculas não são diferenciadas, como no sistema de arquivos do Windows.
+contidoEm :: CaminhoCompartilhado -> CaminhoCompartilhado -> Bool
+contidoEm a b = normalizados b `isPrefixOf` normalizados a
+  where
+    normalizados = map T.toCaseFold . componentesCaminho
+
+-- | Se um dos caminhos é o outro ou fica dentro dele.
+sobrepostos :: CaminhoCompartilhado -> CaminhoCompartilhado -> Bool
+sobrepostos a b = contidoEm a b || contidoEm b a
 
 -- | Caminho no sistema de quem lê, a partir da raiz que ele conhece.
 caminhoLocal :: FilePath -> CaminhoCompartilhado -> FilePath
-caminhoLocal raiz (CaminhoCompartilhado relativo) =
-  raiz </> joinPath (map T.unpack (T.splitOn "/" relativo))
+caminhoLocal raiz caminho = raiz </> joinPath (map T.unpack (componentesCaminho caminho))

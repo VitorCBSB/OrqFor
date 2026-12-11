@@ -7,7 +7,7 @@
 --
 -- Tudo é feito na pasta compartilhada (ver "Domain.Pastas"): a extração é lida
 -- de Demandas\<caminho informado> e os resultados vão para
--- Processados\SP_<ano>_<número>, uma pasta que precisa estar vazia.
+-- Processados\SP_<ano>_<número>\<o mesmo caminho>, uma pasta que precisa estar vazia.
 --
 -- A saída padrão e a de erro dos programas vão para o log da demanda, em
 -- 'ambDirLogs' (ver "Etapas.Programa").
@@ -45,7 +45,7 @@ executarDemanda amb demanda = do
   let did = demandaId demanda
       cfg = ambConfig amb
       raiz = cfgPastaCompartilhada cfg
-      resultado = caminhoDoResultado (demandaSP demanda)
+      resultado = caminhoDoResultado (demandaSP demanda) (demandaEntrada demanda)
       ctx = Contexto
         { ctxAmbiente = amb
         , ctxDemanda = demanda

@@ -8,27 +8,29 @@ module Web.Rotas
 import Control.Concurrent.STM (atomically)
 import Control.Monad (forM_)
 import qualified Data.ByteString.Lazy as BL
+import Data.Either (isLeft, rights)
 import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Lazy as TL
 import Data.Time (getCurrentTime)
 import Lucid (renderText)
-import Network.HTTP.Types.Status (status400, status404)
+import Network.HTTP.Types.Status (status200, status400, status404)
 import Network.HTTP.Types.URI (renderSimpleQuery)
 import System.Directory (doesFileExist)
+import Text.Read (readMaybe)
 import Web.Scotty
 import Web.Estaticos (ArquivoEstatico (..), arquivosEstaticos)
 import Web.Views.Demandas
 import Web.Views.Workers (fragmentoWorkers)
-import Web.Views.NovaDemanda (paginaNovaDemanda)
+import Web.Views.NovaDemanda (DadosFormulario (..), formularioVazio, linhaEntrada, paginaNovaDemanda)
 
 import AppState (AppState (..), estadosWorkersConectadosSTM)
-import Database (inserirDemandaDB, listarDemandasDB, listarWorkersDB)
+import Database (inserirDemandasDB, listarDemandasDB, listarWorkersDB)
 import Domain.Types
 import Filtro
 import LogsDemandas (caminhoLogsDemanda, nomeDownloadLogs)
-import ValidacaoDemanda (validarNovaDemanda)
+import ValidacaoDemanda (Validacao (..), conflitoEmAndamento, validarNovasDemandas)
 
 routes :: AppState -> ScottyM ()
 routes state = do
@@ -76,40 +78,41 @@ routes state = do
         text "Os logs desta demanda ainda não foram recebidos."
 
   get "/nova-demanda" $
-    html $ renderText paginaNovaDemanda
+    html $ renderText (paginaNovaDemanda formularioVazio)
 
+  -- Linha nova de pasta a processar, acrescentada pelo botão "+ Adicionar pasta"
+  get "/fragmento-linha-entrada" $
+    html $ renderText (linhaEntrada ("", Nothing))
+
+  -- Resposta vazia: o htmx troca a linha removida por nada
+  get "/fragmento-vazio" $
+    html ""
+
+  -- Uma demanda por pasta informada, todas ou nenhuma. Se algo for recusado, o
+  -- formulário volta preenchido, com os motivos.
   post "/submeter-demanda" $ do
-    nome      <- formParam "usuarioNome"
-    matricula <- formParam "usuarioMatricula"
-    email     <- formParam "usuarioEmail"
-    perfil    <- formParam "perfilIPED"
-    spNum     <- formParam "spNum"
-    spAno     <- formParam "spAno"
-    urgente   <- lerCheckbox "urgente"
-    entradaDigitada <- formParam "pastaEntrada"
-
-    let solicitante = Usuario
-          { usuarioNome      = T.strip nome
-          , usuarioMatricula = Matricula (T.strip matricula)
-          , usuarioEmail     = Email (T.strip email)
-          }
-
-    case perfilDoCodigo (T.strip perfil) of
-      Nothing -> do
-        status status400
-        text ("Perfil do IPED desconhecido: " <> TL.fromStrict perfil)
-      Just perfilEscolhido -> do
-        let config = ConfigProcessamento { perfilIPED = perfilEscolhido }
-            sp = SolicitacaoPericial spNum spAno
-        validacao <- liftIO $ validarNovaDemanda (stDb state) (stPastaCompartilhada state) sp entradaDigitada
-        case validacao of
-          Left motivo -> do
-            status status400
-            text (TL.fromStrict motivo)
-          Right entrada -> do
-            agora <- liftIO getCurrentTime
-            _ <- liftIO $ inserirDemandaDB (stDb state) solicitante config urgente sp entrada agora
-            redirect "/"
+    dados <- lerFormulario
+    ignorarAvisos <- isJust . lookup "ignorarAvisos" <$> formParams
+    let mostrar codigo d = do
+          status codigo
+          html $ renderText (paginaNovaDemanda d)
+    case interpretarFormulario dados of
+      Left motivo -> mostrar status400 dados { dfErro = Just motivo }
+      Right (solicitante, config, sp) -> do
+        let entradas = map fst (dfEntradas dados)
+        validacao <- liftIO $ validarNovasDemandas (stDb state) (stPastaCompartilhada state) sp entradas
+        let marcado = dados { dfEntradas = zip entradas (map (either Just (const Nothing)) (vItens validacao)) }
+        if any isLeft (vItens validacao)
+          then mostrar status400 marcado { dfErro = Just "Nenhuma demanda foi criada. Corrija as pastas marcadas abaixo e envie de novo." }
+          else if not (null (vAvisos validacao)) && not ignorarAvisos
+            then mostrar status200 marcado { dfAvisos = vAvisos validacao }
+            else do
+              agora <- liftIO getCurrentTime
+              gravadas <- liftIO $ inserirDemandasDB (stDb state) solicitante config (dfUrgente dados) sp
+                            (rights (vItens validacao)) agora conflitoEmAndamento
+              case gravadas of
+                Left motivo -> mostrar status400 marcado { dfErro = Just ("Nenhuma demanda foi criada. " <> motivo) }
+                Right _ -> redirect "/"
 
   where
     dadosWorkers = (,) <$> listarWorkersDB (stDb state) <*> atomically (estadosWorkersConectadosSTM state)
@@ -129,7 +132,43 @@ urlDaPagina filtro =
   "/" <> TE.decodeUtf8 (renderSimpleQuery True
     [ (TE.encodeUtf8 k, TE.encodeUtf8 v) | (k, v) <- parametrosDoFiltro filtro ])
 
--- | Lê um checkbox enviado via POST (navegadores omitem campos desmarcados)
-lerCheckbox :: T.Text -> ActionM Bool
-lerCheckbox nome = isJust . lookup nome <$> formParams
+-- | Valores do formulário de nova demanda, como digitados. Pastas em branco são
+-- descartadas. O navegador só envia o checkbox quando marcado.
+lerFormulario :: ActionM DadosFormulario
+lerFormulario = do
+  parametros <- formParams
+  let campo nome = maybe "" T.strip (lookup nome parametros)
+  pure formularioVazio
+    { dfNome = campo "usuarioNome"
+    , dfMatricula = campo "usuarioMatricula"
+    , dfEmail = campo "usuarioEmail"
+    , dfPerfil = campo "perfilIPED"
+    , dfSPNum = campo "spNum"
+    , dfSPAno = campo "spAno"
+    , dfUrgente = isJust (lookup "urgente" parametros)
+    , dfEntradas = [ (T.strip v, Nothing) | (k, v) <- parametros, k == "pastaEntrada", not (T.null (T.strip v)) ]
+    }
+
+-- | O que não depende das pastas: campos obrigatórios, SP e perfil.
+interpretarFormulario :: DadosFormulario -> Either T.Text (Usuario, ConfigProcessamento, SolicitacaoPericial)
+interpretarFormulario dados
+  | any T.null [dfNome dados, dfMatricula dados, dfEmail dados] =
+      Left "Preencha o nome, a matrícula e o e-mail do solicitante."
+  | null (dfEntradas dados) = Left "Informe ao menos uma pasta a processar."
+  | otherwise = do
+      sp <- maybe (Left "Informe o número e o ano da SP só com algarismos (ex.: 3194 e 2026).") Right $
+        SolicitacaoPericial <$> positivo (dfSPNum dados) <*> positivo (dfSPAno dados)
+      perfil <- maybe (Left ("Perfil do IPED desconhecido: " <> dfPerfil dados)) Right (perfilDoCodigo (dfPerfil dados))
+      pure ( Usuario
+               { usuarioNome      = dfNome dados
+               , usuarioMatricula = Matricula (dfMatricula dados)
+               , usuarioEmail     = Email (dfEmail dados)
+               }
+           , ConfigProcessamento { perfilIPED = perfil }
+           , sp )
+  where
+    positivo texto = case readMaybe (T.unpack texto) of
+      Just n | n > 0 -> Just n
+      _ -> Nothing
+
 

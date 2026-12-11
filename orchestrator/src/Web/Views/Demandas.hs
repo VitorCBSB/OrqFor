@@ -14,8 +14,7 @@ import Web.Views.Layout
 import Web.Views.Workers (fragmentoWorkers)
 
 import Database
-import qualified Data.Text as T
-import Domain.Pastas (pastaEntradas)
+import Domain.Pastas (relativoAEntradas)
 import Domain.Types (CaminhoCompartilhado (..), DemandaId (..), EstadoWorker, Matricula (..), WorkerId (..))
 import Filtro
 import Log (exibirDemanda)
@@ -139,5 +138,4 @@ iconeZip = toHtmlRaw
 
 -- | Pasta de entrada como o perito a digitou: sem o "Demandas/" inicial.
 exibirEntrada :: CaminhoCompartilhado -> Text
-exibirEntrada (CaminhoCompartilhado caminho) =
-  maybe caminho id (T.stripPrefix (pastaEntradas <> "/") caminho)
+exibirEntrada = unCaminho . relativoAEntradas

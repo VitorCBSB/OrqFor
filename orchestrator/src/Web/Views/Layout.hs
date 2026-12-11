@@ -28,16 +28,19 @@ layoutBase titulo conteudo = doctypehtml_ $ do
   body_ $
     main_ [class_ "container"] conteudo
 
--- | Helper para inputs de texto com rótulo
-campoTexto :: Text -> Text -> Text -> Bool -> Html ()
-campoTexto rotulo nomeCampo dica obrigatorio =
+-- | Helper para inputs de texto com rótulo. O tipo é o do atributo HTML
+-- (ex.: "text", "email"); o valor preenche o campo (ex.: quando um formulário
+-- recusado volta com o que foi digitado).
+campoTexto :: Text -> Text -> Text -> Text -> Text -> Bool -> Html ()
+campoTexto rotulo nomeCampo tipo dica valor obrigatorio =
   label_ [for_ nomeCampo] $ do
     toHtml rotulo
     input_ $
-      [ type_ "text"
+      [ type_ tipo
       , id_ nomeCampo
       , name_ nomeCampo
       , placeholder_ dica
+      , value_ valor
       ] <> [makeAttribute "required" "" | obrigatorio]
 
 -- | Helper para checkboxes

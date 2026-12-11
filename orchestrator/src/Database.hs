@@ -9,9 +9,9 @@ module Database
   , DemandaResumo (..)
   , ProximaDemanda (..)
   , inicializarBanco
-  , inserirDemandaDB
+  , inserirDemandasDB
   , listarDemandasDB
-  , demandaEmAndamentoDaSPDB
+  , entradasEmAndamentoDaSPDB
   , WorkerCadastrado (..)
   , buscarCadastroWorkerDB
   , listarWorkersDB
@@ -32,7 +32,7 @@ module Database
   ) where
 
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
-import Control.Monad (when)
+import Control.Monad (forM, when)
 import Data.Aeson (eitherDecodeStrict, encode)
 import qualified Data.ByteString.Lazy as BL
 import Data.List (sortOn)
@@ -158,52 +158,60 @@ estadoEm coluna estados =
   ( coluna <> " IN (" <> Query (T.intercalate ", " (map (const "?") estados)) <> ")"
   , map toField estados )
 
--- | Insere/atualiza o solicitante e grava a nova demanda na fila
-inserirDemandaDB
+-- | Insere/atualiza o solicitante e grava as novas demandas na fila, todas ou
+-- nenhuma. Os conflitos com demandas em andamento da mesma SP (ver o último
+-- parâmetro) são conferidos de novo dentro da transação: a validação do
+-- formulário acontece antes, e dois envios simultâneos poderiam passar por ela.
+inserirDemandasDB
   :: DBPool
   -> Usuario
   -> ConfigProcessamento
   -> Bool
   -> SolicitacaoPericial
-  -> CaminhoCompartilhado
+  -> [CaminhoCompartilhado]
   -> UTCTime
-  -> IO Demanda
-inserirDemandaDB pool usr@Usuario{..} cfg urgente sp entrada agora = withDB pool $ \conn ->
+  -> ([(DemandaId, CaminhoCompartilhado)] -> CaminhoCompartilhado -> Maybe Text)
+  -> IO (Either Text [Demanda])
+inserirDemandasDB pool usr@Usuario{..} cfg urgente sp entradas agora conflito = withDB pool $ \conn ->
   withTransaction conn $ do
-    -- Upsert do usuário solicitante
-    execute conn
-      "INSERT INTO usuarios (email, nome, matricula, criado_em, ultimo_acesso) \
-      \VALUES (?, ?, ?, ?, ?) \
-      \ON CONFLICT(email) DO UPDATE SET \
-      \  nome = excluded.nome, \
-      \  matricula = excluded.matricula, \
-      \  ultimo_acesso = excluded.ultimo_acesso;"
-      (usuarioEmail, usuarioNome, usuarioMatricula, agora, agora)
+    emAndamento <- entradasEmAndamento conn sp
+    case [ motivo | entrada <- entradas, Just motivo <- [conflito emAndamento entrada] ] of
+      motivo : _ -> pure (Left motivo)
+      [] -> do
+        -- Upsert do usuário solicitante
+        execute conn
+          "INSERT INTO usuarios (email, nome, matricula, criado_em, ultimo_acesso) \
+          \VALUES (?, ?, ?, ?, ?) \
+          \ON CONFLICT(email) DO UPDATE SET \
+          \  nome = excluded.nome, \
+          \  matricula = excluded.matricula, \
+          \  ultimo_acesso = excluded.ultimo_acesso;"
+          (usuarioEmail, usuarioNome, usuarioMatricula, agora, agora)
 
-    execute conn
-      "INSERT INTO demandas \
-      \  (usuario_email, estado_id, config_json, urgente, sp_numero, sp_ano, pasta_entrada, submetida_em) \
-      \VALUES (?, ?, ?, ?, ?, ?, ?, ?);"
-      ( usuarioEmail
-      , EstadoNaFila
-      , codificarConfig cfg
-      , urgente
-      , numero sp
-      , ano sp
-      , entrada
-      , agora
-      )
-
-    novoId <- lastInsertRowId conn
-    pure Demanda
-      { demandaId          = DemandaId novoId
-      , demandaSolicitante = usr
-      , demandaConfig      = cfg
-      , demandaSP          = sp
-      , demandaEntrada     = entrada
-      , demandaUrgente     = urgente
-      , demandaCriadaEm    = agora
-      }
+        fmap Right $ forM entradas $ \entrada -> do
+          execute conn
+            "INSERT INTO demandas \
+            \  (usuario_email, estado_id, config_json, urgente, sp_numero, sp_ano, pasta_entrada, submetida_em) \
+            \VALUES (?, ?, ?, ?, ?, ?, ?, ?);"
+            ( usuarioEmail
+            , EstadoNaFila
+            , codificarConfig cfg
+            , urgente
+            , numero sp
+            , ano sp
+            , entrada
+            , agora
+            )
+          novoId <- lastInsertRowId conn
+          pure Demanda
+            { demandaId          = DemandaId novoId
+            , demandaSolicitante = usr
+            , demandaConfig      = cfg
+            , demandaSP          = sp
+            , demandaEntrada     = entrada
+            , demandaUrgente     = urgente
+            , demandaCriadaEm    = agora
+            }
 
 -- | Lista as demandas que atendem ao filtro, das mais recentes para as mais
 -- antigas, com os dados do usuário e a descrição do estado. Devolve o total de
@@ -234,18 +242,18 @@ listarDemandasDB pool filtro = withDB pool $ \conn -> do
         _        -> length linhas
   pure (total, linhas)
 
--- | Demanda na fila ou em execução para a SP, se houver. Duas demandas da mesma
--- SP gravariam os resultados na mesma pasta (ver "Domain.Pastas").
-demandaEmAndamentoDaSPDB :: DBPool -> SolicitacaoPericial -> IO (Maybe DemandaId)
-demandaEmAndamentoDaSPDB pool sp = withDB pool $ \conn -> do
-  let (condicao, parametrosEstado) = estadoEm "estado_id" estadosNaoConcluidos
-  rows <- query conn
-    ( "SELECT id FROM demandas WHERE sp_numero = ? AND sp_ano = ? AND " <> condicao <> " LIMIT 1;" )
-    ([toField (numero sp), toField (ano sp)] <> parametrosEstado)
-  pure $ case rows of
-    [Only did] -> Just did
-    _ -> Nothing
+-- | Pastas de entrada das demandas da SP que estão na fila ou em execução. Os
+-- resultados de uma demanda nova não podem cair na mesma pasta que os delas,
+-- nem dentro dela (ver "ValidacaoDemanda").
+entradasEmAndamentoDaSPDB :: DBPool -> SolicitacaoPericial -> IO [(DemandaId, CaminhoCompartilhado)]
+entradasEmAndamentoDaSPDB pool sp = withDB pool $ \conn -> entradasEmAndamento conn sp
 
+entradasEmAndamento :: Connection -> SolicitacaoPericial -> IO [(DemandaId, CaminhoCompartilhado)]
+entradasEmAndamento conn sp = do
+  let (condicao, parametrosEstado) = estadoEm "estado_id" estadosNaoConcluidos
+  query conn
+    ( "SELECT id, pasta_entrada FROM demandas WHERE sp_numero = ? AND sp_ano = ? AND " <> condicao <> ";" )
+    ([toField (numero sp), toField (ano sp)] <> parametrosEstado)
 -- | Monta o WHERE do filtro e os parâmetros correspondentes. Os valores digitados
 -- pelo usuário entram sempre como parâmetros (?), nunca no texto do SQL.
 clausulaFiltro :: FiltroDemandas -> (Query, [SQLData])
