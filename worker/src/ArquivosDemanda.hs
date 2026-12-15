@@ -4,9 +4,11 @@
 -- capturas de tela pelo nome.
 --
 -- > demanda-<id>.log                    saída de todos os programas da demanda
+-- > demanda-<id>-iped.log               log do IPED (worker de IPED)
 -- > demanda-<id>_<data-hora>.png        captura de tela de uma falha
 module ArquivosDemanda
   ( arquivoLogDemanda
+  , arquivoLogIped
   , arquivoCaptura
   , ehCapturaDaDemanda
   , nomeLeiaMe
@@ -23,6 +25,11 @@ prefixo (DemandaId did) = "demanda-" <> show did
 
 arquivoLogDemanda :: FilePath -> DemandaId -> FilePath
 arquivoLogDemanda dir did = dir </> (prefixo did <> ".log")
+
+-- | Indicado ao IPED com "-log", para o log dele não ficar na pasta da
+-- instalação, que muda conforme o IPED é instalado.
+arquivoLogIped :: FilePath -> DemandaId -> FilePath
+arquivoLogIped dir did = dir </> (prefixo did <> "-iped.log")
 
 -- | Uma por tentativa: a data e a hora tornam o nome único.
 arquivoCaptura :: FilePath -> DemandaId -> ZonedTime -> FilePath

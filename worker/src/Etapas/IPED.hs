@@ -11,6 +11,8 @@ import qualified Data.Text as T
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 
+import Ambiente (Ambiente (..))
+import ArquivosDemanda (arquivoLogIped)
 import ConfigWorker (Programa)
 import Domain.Pastas (subpastaProcessadosIPED)
 import Domain.Types
@@ -22,13 +24,14 @@ executarIPED :: Contexto -> Programa -> FilePath -> Passo ()
 executarIPED ctx iped ufdr = do
   etapa ctx ExecutandoIPED
   rodar ctx "IPED" iped pasta
-    (["-d", ufdr, "-o", saida, "--portable"]
+    (["-d", ufdr, "-o", saida, "--portable", "-log", logIped]
       <> argumentosPerfilIped (perfilIPED (demandaConfig (ctxDemanda ctx))))
     opcoesPadrao >>? \() ->
     comoFalha (gravarHashListaIped ctx saida)
   where
     pasta = ctxPasta ctx
     saida = pasta </> subpastaProcessadosIPED
+    logIped = arquivoLogIped (ambDirLogs (ctxAmbiente ctx)) (ctxDemandaId ctx)
 
 -- | Perfil de processamento do IPED escolhido no formulário. O perfil padrão
 -- é o que o IPED usa quando nenhum é informado.

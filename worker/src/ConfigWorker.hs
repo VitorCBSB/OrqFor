@@ -54,7 +54,7 @@ import Util (tentar)
 -- >   "tipo": "iped",
 -- >   "orquestrador": "10.0.0.5",
 -- >   "workerId": "LNX-IPED-01",
--- >   "iped": { "executavel": "/opt/iped/iped.sh", "argumentos": [] },
+-- >   "iped": { "executavel": "/home/iped/.nix-profile/bin/iped", "argumentos": ["--nogui"] },
 -- >   "compactador": { "executavel": "/usr/bin/7zz", "argumentos": [] },
 -- >   "pastaCompartilhada": "/mnt/shared"
 -- > }
@@ -78,9 +78,10 @@ data Funcao
 
 data ConfigIPED = ConfigIPED
   { ipedPrograma    :: Programa
-    -- ^ Programa do IPED (ex.: iped.sh, ou java com "-jar" e o iped.jar nos
-    -- argumentos). O worker acrescenta "-d <ufdr> -o <saída> --portable" e,
-    -- se o perfil escolhido não for o padrão, "-profile <perfil>".
+    -- ^ Programa do IPED (ex.: o iped do pacote Nix, ou java com "-jar" e o
+    -- iped.jar nos argumentos). O worker acrescenta "-d <ufdr> -o <saída>
+    -- --portable -log <log do IPED>" e, se o perfil escolhido não for o
+    -- padrão, "-profile <perfil>".
   , ipedCompactador :: Programa
     -- ^ 7-Zip de linha de comando (7zz ou 7z.exe), que compacta os resultados
     -- num .7z com senha

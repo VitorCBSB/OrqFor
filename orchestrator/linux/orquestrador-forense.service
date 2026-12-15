@@ -1,0 +1,28 @@
+# Serviço do systemd do orquestrador (Linux). Ver INSTALACAO.md.
+#
+# Ajuste User/Group, ExecStart e RequiresMountsFor (a pasta
+# "pastaCompartilhada" do orquestrador.json).
+
+[Unit]
+Description=Orquestrador Forense - orquestrador
+Wants=network-online.target
+After=network-online.target remote-fs.target
+RequiresMountsFor=/mnt/shared
+
+[Service]
+Type=simple
+User=orquestrador
+Group=orquestrador
+ExecStart=/usr/local/bin/orchestrator --config /etc/orquestrador-forense/orquestrador.json
+# orquestrador.json em /etc/orquestrador-forense; banco, cópias de segurança
+# das migrações e logs das demandas em /var/lib/orquestrador-forense (ver
+# Diretorios.hs)
+ConfigurationDirectory=orquestrador-forense
+StateDirectory=orquestrador-forense
+# Caminhos e logs com acentos
+Environment=LANG=C.UTF-8
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -3,8 +3,8 @@
   "orquestrador": "10.0.0.5",
   "workerId": "LNX-IPED-01",
   "iped": {
-    "executavel": "/opt/iped/iped.sh",
-    "argumentos": []
+    "executavel": "/home/iped/.nix-profile/bin/iped",
+    "argumentos": ["--nogui"]
   },
   "compactador": {
     "executavel": "/usr/bin/7zz",
