@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Etapa do IPED: processa o UFDR gerado pelo Physical Analyzer e grava o hash
--- da lista de arquivos que o IPED produz.
+-- | Etapa do IPED: processa o UFDR gerado pelo Physical Analyzer, ou a imagem
+-- .E01, e grava o hash da lista de arquivos que o IPED produz.
 module Etapas.IPED
   ( executarIPED
   ) where
@@ -14,23 +14,23 @@ import System.FilePath ((</>))
 import Ambiente (Ambiente (..))
 import ArquivosDemanda (arquivoLogIped)
 import ConfigWorker (Programa)
-import Domain.Pastas (subpastaProcessadosIPED)
+import Domain.Pastas (TipoEvidencia, subpastaProcessadosIPED)
 import Domain.Types
 import Etapas.Contexto
 import Etapas.Programa
 import HashArquivo (gravarHashRegistrado)
 
-executarIPED :: Contexto -> Programa -> FilePath -> Passo ()
-executarIPED ctx iped ufdr = do
+executarIPED :: Contexto -> TipoEvidencia -> Programa -> FilePath -> Passo ()
+executarIPED ctx tipo iped entrada = do
   etapa ctx ExecutandoIPED
   rodar ctx "IPED" iped pasta
-    (["-d", ufdr, "-o", saida, "--portable", "-log", logIped]
+    (["-d", entrada, "-o", saida, "--portable", "-log", logIped]
       <> argumentosPerfilIped (perfilIPED (demandaConfig (ctxDemanda ctx))))
     opcoesPadrao >>? \() ->
     comoFalha (gravarHashListaIped ctx saida)
   where
     pasta = ctxPasta ctx
-    saida = pasta </> subpastaProcessadosIPED
+    saida = pasta </> subpastaProcessadosIPED tipo
     logIped = arquivoLogIped (ambDirLogs (ctxAmbiente ctx)) (ctxDemandaId ctx)
 
 -- | Perfil de processamento do IPED escolhido no formulário. O perfil padrão

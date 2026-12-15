@@ -42,11 +42,11 @@ data AppState = AppState
   , stWorkersAtivos :: TVar (Map WorkerId ConexaoWorker)
   , stDirLogsDemandas :: FilePath
     -- ^ Pacotes de logs das demandas (ver "LogsDemandas")
-  , stPastaCompartilhada :: Maybe FilePath
-    -- ^ Raiz da pasta compartilhada, se configurada (ver "ConfigOrquestrador")
+  , stPastaCompartilhada :: FilePath
+    -- ^ Raiz da pasta compartilhada (ver "ConfigOrquestrador")
   }
 
-novoAppState :: DBPool -> FilePath -> Maybe FilePath -> IO AppState
+novoAppState :: DBPool -> FilePath -> FilePath -> IO AppState
 novoAppState pool dirLogs pastaCompartilhada = do
   workers <- newTVarIO Map.empty
   pure (AppState pool workers dirLogs pastaCompartilhada)

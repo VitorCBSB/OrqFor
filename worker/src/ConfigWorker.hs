@@ -31,7 +31,7 @@ import System.FilePath ((</>))
 
 import ConfigIni (lerIni)
 import ConfigJson (lerConfigJson, opcoesConfig)
-import Domain.Pastas (arquivoEvidencia, pastaEntradas, pastaResultados)
+import Domain.Pastas (pastaEntradas, pastaResultados)
 import Domain.Types (TipoWorker (..), WorkerId (..), codigoTipoWorker)
 import ScriptPA (AjustesScript (..), ajustarConfigIni, caminhoConfigIni)
 import Util (tentar)
@@ -219,7 +219,7 @@ verificarConfigIni raiz script = do
   -- execução da demanda
   let exemplo = AjustesScript
         { ajPastaResultado = raiz </> T.unpack pastaResultados </> "SP"
-        , ajExtracao = raiz </> T.unpack pastaEntradas </> "demanda" </> arquivoEvidencia
+        , ajExtracao = raiz </> T.unpack pastaEntradas </> "demanda" </> "EvidenceCollection.ufdx"
         , ajExaminador = "examinador"
         }
       ini = caminhoConfigIni (progExecutavel script)

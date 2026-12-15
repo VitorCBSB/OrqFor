@@ -22,8 +22,10 @@ CREATE TABLE workers (
 
 -- Em demandas: worker_id é o worker que está com a demanda agora (vazio quando
 -- ela está numa fila); worker_pa e worker_iped registram quem fez cada etapa.
--- entrada_iped é o que o IPED processa (o UFDR gerado pelo PA); enquanto estiver
--- vazio, a demanda ainda não passou pelo PA.
+-- evidencia é o arquivo a processar (Demandas/.../<nome>.ufdx ou .E01).
+-- entrada_iped é o que o IPED processa: o UFDR gerado pelo PA, ou a própria
+-- imagem .E01, que entra direto na fila do IPED (sem worker_pa). Enquanto
+-- estiver vazio, a extração .ufdx ainda não passou pelo PA.
 
 CREATE TABLE demandas (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -36,7 +38,7 @@ CREATE TABLE demandas (
     urgente            INTEGER NOT NULL DEFAULT 0,
     sp_numero          INTEGER NOT NULL,
     sp_ano             INTEGER NOT NULL,
-    pasta_entrada      TEXT NOT NULL,
+    evidencia          TEXT NOT NULL,
     entrada_iped       TEXT,
     caminho_saida      TEXT,
     mensagem_erro      TEXT,

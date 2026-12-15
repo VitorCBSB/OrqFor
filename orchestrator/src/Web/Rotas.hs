@@ -23,10 +23,12 @@ import Web.Scotty
 import Web.Estaticos (ArquivoEstatico (..), arquivosEstaticos)
 import Web.Views.Demandas
 import Web.Views.Workers (fragmentoWorkers)
-import Web.Views.NovaDemanda (DadosFormulario (..), formularioVazio, linhaEntrada, paginaNovaDemanda)
+import Web.Views.NovaDemanda
+  (DadosFormulario (..), codificarConfirmacao, formularioVazio, linhaEntrada, paginaNovaDemanda)
 
 import AppState (AppState (..), estadosWorkersConectadosSTM)
 import Database (inserirDemandasDB, listarDemandasDB, listarWorkersDB)
+import Domain.Pastas (caminhoDoResultado)
 import Domain.Types
 import Filtro
 import LogsDemandas (caminhoLogsDemanda, nomeDownloadLogs)
@@ -82,34 +84,48 @@ routes state = do
 
   -- Linha nova de pasta a processar, acrescentada pelo botão "+ Adicionar pasta"
   get "/fragmento-linha-entrada" $
-    html $ renderText (linhaEntrada ("", Nothing))
+    html $ renderText (linhaEntrada ("", []))
 
   -- Resposta vazia: o htmx troca a linha removida por nada
   get "/fragmento-vazio" $
     html ""
 
-  -- Uma demanda por pasta informada, todas ou nenhuma. Se algo for recusado, o
-  -- formulário volta preenchido, com os motivos.
+  -- Uma demanda por evidência encontrada nas pastas informadas, todas ou
+  -- nenhuma, em dois passos: o primeiro envio mostra as evidências encontradas
+  -- e pede confirmação; o envio confirmado cria as demandas, se as evidências
+  -- continuarem as mesmas. Se algo for recusado, o formulário volta preenchido,
+  -- com os motivos.
   post "/submeter-demanda" $ do
     dados <- lerFormulario
-    ignorarAvisos <- isJust . lookup "ignorarAvisos" <$> formParams
-    let mostrar codigo d = do
+    parametros <- formParams
+    let confirmou = isJust (lookup "confirmar" parametros)
+        confirmadas = [ v | (k, v) <- parametros, k == "confirmada" ]
+        mostrar codigo d = do
           status codigo
           html $ renderText (paginaNovaDemanda d)
     case interpretarFormulario dados of
       Left motivo -> mostrar status400 dados { dfErro = Just motivo }
       Right (solicitante, config, sp) -> do
-        let entradas = map fst (dfEntradas dados)
-        validacao <- liftIO $ validarNovasDemandas (stDb state) (stPastaCompartilhada state) sp entradas
-        let marcado = dados { dfEntradas = zip entradas (map (either Just (const Nothing)) (vItens validacao)) }
+        let pastas = map fst (dfEntradas dados)
+        validacao <- liftIO $ validarNovasDemandas (stDb state) (stPastaCompartilhada state) sp pastas
+        let marcado = dados { dfEntradas = zip pastas (map (either id (const [])) (vItens validacao)) }
+            evidencias = concat (rights (vItens validacao))
+            encontradas = [ (evidencia, caminhoDoResultado sp evidencia) | evidencia <- evidencias ]
         if any isLeft (vItens validacao)
           then mostrar status400 marcado { dfErro = Just "Nenhuma demanda foi criada. Corrija as pastas marcadas abaixo e envie de novo." }
-          else if not (null (vAvisos validacao)) && not ignorarAvisos
-            then mostrar status200 marcado { dfAvisos = vAvisos validacao }
+          else if not confirmou || confirmadas /= map codificarConfirmacao encontradas
+            then mostrar status200 marcado
+              { dfEncontradas = encontradas
+              , dfAvisos = vAvisos validacao
+              , dfErro = if confirmou
+                  then Just "As evidências encontradas mudaram desde a lista anterior (uma pasta ou a SP foi \
+                            \alterada). Confira a lista atualizada e confirme de novo."
+                  else Nothing
+              }
             else do
               agora <- liftIO getCurrentTime
               gravadas <- liftIO $ inserirDemandasDB (stDb state) solicitante config (dfUrgente dados) sp
-                            (rights (vItens validacao)) agora conflitoEmAndamento
+                            evidencias agora conflitoEmAndamento
               case gravadas of
                 Left motivo -> mostrar status400 marcado { dfErro = Just ("Nenhuma demanda foi criada. " <> motivo) }
                 Right _ -> redirect "/"
@@ -146,7 +162,7 @@ lerFormulario = do
     , dfSPNum = campo "spNum"
     , dfSPAno = campo "spAno"
     , dfUrgente = isJust (lookup "urgente" parametros)
-    , dfEntradas = [ (T.strip v, Nothing) | (k, v) <- parametros, k == "pastaEntrada", not (T.null (T.strip v)) ]
+    , dfEntradas = [ (T.strip v, []) | (k, v) <- parametros, k == "pastaEntrada", not (T.null (T.strip v)) ]
     }
 
 -- | O que não depende das pastas: campos obrigatórios, SP e perfil.

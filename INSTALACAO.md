@@ -6,7 +6,7 @@ Este guia instala as três partes do sistema:
 |---|---|---|
 | Orquestrador | Ubuntu | Interface Web, banco de dados e distribuição das demandas |
 | Worker de PA | Windows | Roda o Physical Analyzer (pelo script AutoHotkey) e gera o UFDR |
-| Worker de IPED | Ubuntu com Nix | Roda o IPED sobre o UFDR, compacta os resultados num .7z com senha |
+| Worker de IPED | Ubuntu com Nix | Roda o IPED sobre o UFDR ou sobre a imagem .E01, compacta os resultados num .7z com senha |
 
 Os workers se conectam ao orquestrador pela porta TCP 12000 (WebSocket em
 `/ws`). A interface Web usa a mesma porta.
@@ -16,10 +16,12 @@ Os workers se conectam ao orquestrador pela porta TCP 12000 (WebSocket em
 **Pasta compartilhada.** As três máquinas precisam enxergar a mesma pasta,
 com duas subpastas:
 
-- `Demandas`: onde o perito coloca as extrações. Cada pasta indicada no
-  formulário precisa ter um `EvidenceCollection.ufdx`.
+- `Demandas`: onde o perito coloca as evidências. Nas pastas indicadas no
+  formulário e nas subpastas delas, cada `.ufdx` (extração do Cellebrite,
+  processada pelo PA e pelo IPED) ou `.E01` (imagem, processada só pelo IPED)
+  vira uma demanda. Cada pasta pode ter uma só evidência.
 - `Processados`: onde os workers gravam os resultados, em
-  `Processados/SP_<ano>_<número>/<o mesmo caminho de Demandas>`.
+  `Processados/SP_<ano>_<número>/<o caminho da pasta da evidência em Demandas>`.
 
 Este guia não trata de como montar essa pasta. Ele supõe que ela já está
 acessível em cada máquina, por exemplo em `/mnt/shared` nas máquinas Linux e em
@@ -100,8 +102,9 @@ de `orchestrator/orquestrador.exemplo.json`:
 
 - `banco`: o arquivo SQLite. Ele é criado na primeira execução.
 - `pastaCompartilhada`: a raiz da pasta compartilhada, com `Demandas` e
-  `Processados`. Com ela, o formulário confere se as pastas indicadas existem.
-  O orquestrador não inicia se essas duas subpastas não existirem.
+  `Processados`. É nela que o orquestrador procura as evidências no envio do
+  formulário. O campo é obrigatório, e o orquestrador não inicia se essas duas
+  subpastas não existirem.
 
 **Serviço.** Copie `orchestrator/linux/orquestrador-forense.service` e ajuste
 `User`, `Group` e `RequiresMountsFor` (o ponto de montagem da pasta

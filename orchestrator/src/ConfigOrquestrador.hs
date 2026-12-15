@@ -8,11 +8,11 @@
 -- módulo "Configuracao" do projeto shared.
 module ConfigOrquestrador
   ( ConfigOrquestrador (..)
-  , OrigemConfig (..)
   , obterConfig
   ) where
 
 import qualified Data.Aeson as Aeson
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import GHC.Generics (Generic)
@@ -32,36 +32,27 @@ import Domain.Pastas (pastaEntradas, pastaResultados)
 data ConfigOrquestrador = ConfigOrquestrador
   { cfgBanco :: FilePath
     -- ^ Arquivo SQLite. Um caminho relativo é relativo à pasta do orquestrador.json.
-  , cfgPastaCompartilhada :: Maybe FilePath
+  , cfgPastaCompartilhada :: FilePath
     -- ^ Raiz da pasta compartilhada, com as pastas Demandas e Processados (ver
-    -- "Domain.Pastas"). Opcional: sem ela, o caminho das demandas não é
-    -- conferido no envio do formulário, só quando o worker as executa.
+    -- "Domain.Pastas"). É nela que as evidências são procuradas no envio do
+    -- formulário.
   } deriving (Show, Generic)
-
--- | De onde veio a configuração, para o log da inicialização.
-data OrigemConfig
-  = DoArquivo FilePath
-  | PadraoSemArquivo FilePath
-    -- ^ Não há arquivo no local padrão (informado); valem os valores padrão
 
 -- | Campos do JSON: ver 'opcoesConfig' (ex.: cfgBanco -> banco).
 instance Aeson.FromJSON ConfigOrquestrador where
   parseJSON = Aeson.genericParseJSON (opcoesConfig "cfg")
 
--- | Com um caminho informado (opção @--config@), o arquivo precisa existir. Sem
--- caminho, lê o orquestrador.json da pasta de configuração, se existir; se não
--- existir, usa os valores padrão (banco na pasta de dados).
-obterConfig :: Diretorios -> Maybe FilePath -> IO (Either Text (ConfigOrquestrador, OrigemConfig))
-obterConfig dirs informado = case informado of
-  Just caminho -> fmap (, DoArquivo caminho) <$> carregarConfig caminho
-  Nothing -> do
-    let caminho = dirConfiguracao dirs </> "orquestrador.json"
-    existe <- doesFileExist caminho
-    if existe
-      then fmap (, DoArquivo caminho) <$> carregarConfig caminho
-      else pure $ Right (padrao, PadraoSemArquivo caminho)
-  where
-    padrao = ConfigOrquestrador { cfgBanco = dirDados dirs </> "orquestrador.db", cfgPastaCompartilhada = Nothing }
+-- | Lê o arquivo informado (opção @--config@) ou, sem ele, o orquestrador.json
+-- da pasta de configuração. O arquivo precisa existir. Devolve também o
+-- caminho lido, para o log da inicialização.
+obterConfig :: Diretorios -> Maybe FilePath -> IO (Either Text (ConfigOrquestrador, FilePath))
+obterConfig dirs informado = do
+  let caminho = fromMaybe (dirConfiguracao dirs </> "orquestrador.json") informado
+  existe <- doesFileExist caminho
+  if existe
+    then fmap (, caminho) <$> carregarConfig caminho
+    else pure $ Left $ "Arquivo de configuração não encontrado: " <> T.pack caminho
+      <> ". Crie-o a partir de orquestrador.exemplo.json (ou indique outro com a opção --config)."
 
 -- | Lê e valida o arquivo. Em caso de problema, devolve uma mensagem que explica
 -- o que corrigir.
@@ -70,7 +61,7 @@ carregarConfig caminho = do
   lido <- lerConfigJson caminho
   case lido >>= validar of
     Left erro -> pure (Left erro)
-    Right cfg -> maybe (pure (Right cfg)) (fmap (cfg <$) . conferirPastaCompartilhada) (cfgPastaCompartilhada cfg)
+    Right cfg -> fmap (cfg <$) (conferirPastaCompartilhada (cfgPastaCompartilhada cfg))
   where
     conferirPastaCompartilhada raiz = do
       let subpastas = [ raiz </> T.unpack p | p <- [pastaEntradas, pastaResultados] ]
@@ -79,9 +70,10 @@ carregarConfig caminho = do
         [] -> Right ()
         faltando -> Left $ "Configuração em " <> T.pack caminho <> ": o campo \"pastaCompartilhada\" precisa \
           \apontar para a raiz da pasta compartilhada, mas não existe " <> T.intercalate " nem " (map T.pack faltando) <> "."
-
     validar cfg
       | null (cfgBanco cfg) = Left $
           "Configuração em " <> T.pack caminho <> ": o campo \"banco\" está vazio."
+      | null (cfgPastaCompartilhada cfg) = Left $
+          "Configuração em " <> T.pack caminho <> ": o campo \"pastaCompartilhada\" está vazio."
       | isRelative (cfgBanco cfg) = Right cfg { cfgBanco = normalise (takeDirectory caminho </> cfgBanco cfg) }
       | otherwise = Right cfg { cfgBanco = normalise (cfgBanco cfg) }

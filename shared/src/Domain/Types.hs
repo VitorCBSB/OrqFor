@@ -146,10 +146,11 @@ data Demanda = Demanda
   , demandaSolicitante :: Usuario
   , demandaSP          :: SolicitacaoPericial
   , demandaEntrada     :: CaminhoCompartilhado
-    -- ^ Pasta com o EvidenceCollection.ufdx (Demandas/...)
+    -- ^ O arquivo da evidência (Demandas/.../<nome>.ufdx ou .E01; ver
+    -- "Domain.Pastas")
   , demandaEntradaIped :: Maybe CaminhoCompartilhado
-    -- ^ O que o IPED processa: o UFDR gerado pelo PA. Ausente enquanto a
-    -- demanda não passou pelo PA.
+    -- ^ O que o IPED processa: o UFDR gerado pelo PA, ou a própria imagem .E01.
+    -- Ausente enquanto uma extração .ufdx não passou pelo PA.
   , demandaConfig      :: ConfigProcessamento
   , demandaUrgente     :: Bool
   , demandaCriadaEm    :: UTCTime

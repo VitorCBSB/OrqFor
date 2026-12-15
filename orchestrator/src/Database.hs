@@ -48,6 +48,7 @@ import Database.SQLite.Simple
 import Database.SQLite.Simple.FromField (FromField (..), returnError)
 import Database.SQLite.Simple.FromRow (RowParser)
 import Database.SQLite.Simple.ToField (ToField, toField)
+import Domain.Pastas (TipoEvidencia (..), tipoDaEntrada)
 import Domain.Types
 import EstadoDemanda
 import Filtro (FiltroDemandas (..), Situacao (..))
@@ -171,8 +172,9 @@ estadoEm coluna estados =
   ( coluna <> " IN (" <> Query (T.intercalate ", " (map (const "?") estados)) <> ")"
   , map toField estados )
 
--- | Insere/atualiza o solicitante e grava as novas demandas na fila, todas ou
--- nenhuma. Os conflitos com demandas em andamento da mesma SP (ver o último
+-- | Insere/atualiza o solicitante e grava as novas demandas, todas ou nenhuma,
+-- uma por evidência: uma extração .ufdx na fila do PA, uma imagem .E01 direto
+-- na fila do IPED. Os conflitos com demandas em andamento da mesma SP (ver o último
 -- parâmetro) são conferidos de novo dentro da transação: a validação do
 -- formulário acontece antes, e dois envios simultâneos poderiam passar por ela.
 inserirDemandasDB
@@ -202,18 +204,22 @@ inserirDemandasDB pool usr@Usuario{..} cfg urgente sp entradas agora conflito = 
           (usuarioEmail, usuarioNome, usuarioMatricula, agora, agora)
 
         fmap Right $ forM entradas $ \entrada -> do
+          let (fila, entradaIped) = case tipoDaEntrada entrada of
+                Just ImagemE01 -> (EstadoNaFilaIPED, Just entrada)
+                _ -> (EstadoNaFilaPA, Nothing)
           execute conn
             "INSERT INTO demandas \
-            \  (usuario_email, estado_id, config_json, urgente, sp_numero, sp_ano, pasta_entrada, submetida_em) \
-            \VALUES (?, ?, ?, ?, ?, ?, ?, ?);"
-            ( usuarioEmail
-            , EstadoNaFilaPA
-            , codificarConfig cfg
-            , urgente
-            , numero sp
-            , ano sp
-            , entrada
-            , agora
+            \  (usuario_email, estado_id, config_json, urgente, sp_numero, sp_ano, evidencia, entrada_iped, submetida_em) \
+            \VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);"
+            ( (usuarioEmail
+              , fila
+              , codificarConfig cfg
+              , urgente
+              , numero sp
+              , ano sp
+              , entrada
+              , entradaIped)
+            :. Only agora
             )
           novoId <- lastInsertRowId conn
           pure Demanda
@@ -222,7 +228,7 @@ inserirDemandasDB pool usr@Usuario{..} cfg urgente sp entradas agora conflito = 
             , demandaConfig      = cfg
             , demandaSP          = sp
             , demandaEntrada     = entrada
-            , demandaEntradaIped = Nothing
+            , demandaEntradaIped = entradaIped
             , demandaUrgente     = urgente
             , demandaCriadaEm    = agora
             }
@@ -242,7 +248,7 @@ listarDemandasDB pool filtro = withDB pool $ \conn -> do
   linhas <- query conn
     ( "SELECT \
       \  d.id, u.nome, u.matricula, \
-      \  d.config_json, d.urgente, d.sp_numero, d.sp_ano, d.pasta_entrada, e.codigo, e.descricao, d.worker_pa, d.worker_iped, d.mensagem_erro, d.submetida_em, \
+      \  d.config_json, d.urgente, d.sp_numero, d.sp_ano, d.evidencia, e.codigo, e.descricao, d.worker_pa, d.worker_iped, d.mensagem_erro, d.submetida_em, \
       \  d.logs_recebidos_em IS NOT NULL \
       \FROM demandas d \
       \JOIN usuarios u ON u.email = d.usuario_email \
@@ -256,7 +262,7 @@ listarDemandasDB pool filtro = withDB pool $ \conn -> do
         _        -> length linhas
   pure (total, linhas)
 
--- | Pastas de entrada das demandas da SP que estão na fila ou em execução. Os
+-- | Evidências das demandas da SP que estão na fila ou em execução. Os
 -- resultados de uma demanda nova não podem cair na mesma pasta que os delas,
 -- nem dentro dela (ver "ValidacaoDemanda").
 entradasEmAndamentoDaSPDB :: DBPool -> SolicitacaoPericial -> IO [(DemandaId, CaminhoCompartilhado)]
@@ -266,7 +272,7 @@ entradasEmAndamento :: Connection -> SolicitacaoPericial -> IO [(DemandaId, Cami
 entradasEmAndamento conn sp = do
   let (condicao, parametrosEstado) = estadoEm "estado_id" estadosNaoConcluidos
   query conn
-    ( "SELECT id, pasta_entrada FROM demandas WHERE sp_numero = ? AND sp_ano = ? AND " <> condicao <> ";" )
+    ( "SELECT id, evidencia FROM demandas WHERE sp_numero = ? AND sp_ano = ? AND " <> condicao <> ";" )
     ([toField (numero sp), toField (ano sp)] <> parametrosEstado)
 -- | Monta o WHERE do filtro e os parâmetros correspondentes. Os valores digitados
 -- pelo usuário entram sempre como parâmetros (?), nunca no texto do SQL.
@@ -288,7 +294,7 @@ clausulaFiltro (FiltroDemandas busca situacao somenteUrgentes)
           in Just ( "(u.nome LIKE ? ESCAPE '\\' \
                     \OR u.matricula LIKE ? ESCAPE '\\' \
                     \OR (d.sp_numero || '/' || d.sp_ano) LIKE ? ESCAPE '\\' \
-                    \OR d.pasta_entrada LIKE ? ESCAPE '\\')"
+                    \OR d.evidencia LIKE ? ESCAPE '\\')"
                   , [padrao, padrao, padrao, padrao] )
 
     condSituacao = estadoEm "d.estado_id" <$> case situacao of
@@ -369,7 +375,7 @@ buscarProximaDemandaFilaDB :: DBPool -> EstadoDemanda -> IO (Maybe ProximaDemand
 buscarProximaDemandaFilaDB pool fila = withDB pool $ \conn -> do
   rows <- query conn
     "SELECT d.id, u.nome, u.matricula, u.email, d.config_json, d.urgente, d.sp_numero, d.sp_ano, d.submetida_em, \
-    \  d.pasta_entrada, d.entrada_iped \
+    \  d.evidencia, d.entrada_iped \
     \FROM demandas d \
     \JOIN usuarios u ON u.email = d.usuario_email \
     \WHERE d.estado_id = ? \

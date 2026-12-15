@@ -19,7 +19,7 @@ import Web.Scotty (scottyApp)
 
 import AppState (novoAppState)
 import CadastroWorkers (ComandoWorker (..), executarComandoWorker)
-import ConfigOrquestrador (ConfigOrquestrador (..), OrigemConfig (..), obterConfig)
+import ConfigOrquestrador (ConfigOrquestrador (..), obterConfig)
 import Configuracao (portaOrquestrador)
 import Database (DBPool, inicializarBanco)
 import Despachante (loopDespachante)
@@ -45,7 +45,7 @@ opcoes = info (parser <**> helper)
     parser = Opcoes
       <$> optional (strOption (long "config" <> metavar "ARQUIVO"
              <> help "Arquivo de configuração. Sem esta opção, lê orquestrador.json da pasta de \
-                     \configuração do sistema, se existir."))
+                     \configuração do sistema."))
       <*> optional (hsubparser (command "worker" (info comandoWorker (progDesc "Cadastro dos workers"))))
     comandoWorker = hsubparser $
          command "adicionar" (info (Adicionar <$> argId <*> argTipo) (progDesc "Cadastra um worker, já ativo"))
@@ -74,10 +74,8 @@ main = do
     Left erro -> do
       registrar "Configuração" erro
       exitFailure
-    Right (cfg, origem) -> do
-      registrar "Configuração" $ case origem of
-        DoArquivo caminho -> "Lida de " <> T.pack caminho
-        PadraoSemArquivo caminho -> "Sem " <> T.pack caminho <> "; usando os valores padrão"
+    Right (cfg, caminho) -> do
+      registrar "Configuração" $ "Lida de " <> T.pack caminho
       pure cfg
   registrar "Orquestrador" $ "Banco de dados: " <> T.pack (cfgBanco cfg)
   pool <- tentar (inicializarBanco (cfgBanco cfg)) >>= \case
@@ -94,11 +92,9 @@ main = do
         TIO.hPutStrLn stderr erro
         exitFailure
 
-iniciarServidor :: DBPool -> FilePath -> Maybe FilePath -> IO ()
+iniciarServidor :: DBPool -> FilePath -> FilePath -> IO ()
 iniciarServidor pool dirLogsDemandas pastaCompartilhada = do
-  registrar "Orquestrador" $ case pastaCompartilhada of
-    Just raiz -> "Pasta compartilhada em " <> T.pack raiz
-    Nothing -> "Sem pasta compartilhada configurada: o caminho das demandas não é conferido no envio"
+  registrar "Orquestrador" $ "Pasta compartilhada em " <> T.pack pastaCompartilhada
   registrar "Orquestrador" $ "Logs das demandas em " <> T.pack dirLogsDemandas
   state <- novoAppState pool dirLogsDemandas pastaCompartilhada
 

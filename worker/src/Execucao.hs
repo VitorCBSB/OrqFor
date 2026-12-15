@@ -3,19 +3,19 @@
 -- | Execução da parte de uma demanda que cabe a este worker, conforme o tipo
 -- dele (ver "ConfigWorker"):
 --
--- * PA: processa a extração pelo Physical Analyzer (script AutoHotkey) e
---   informa onde ficou o UFDR ('PAConcluido'); a demanda passa para a fila do
---   IPED.
--- * IPED: processa o UFDR pelo IPED, compacta os resultados e informa o fim da
---   demanda ('DemandaConcluida').
+-- * PA: processa a extração (.ufdx) pelo Physical Analyzer (script AutoHotkey)
+--   e informa onde ficou o UFDR ('PAConcluido'); a demanda passa para a fila
+--   do IPED.
+-- * IPED: processa pelo IPED o UFDR, ou a imagem .E01 (que não passa pelo PA),
+--   compacta os resultados e informa o fim da demanda ('DemandaConcluida').
 --
 -- Cada etapa fica num módulo de "Etapas"; aqui ficam a sequência delas e o que
 -- acontece ao fim.
 --
--- Tudo é feito na pasta compartilhada (ver "Domain.Pastas"): a extração é lida
--- de Demandas\<caminho informado> e os resultados vão para
+-- Tudo é feito na pasta compartilhada (ver "Domain.Pastas"): a evidência é lida
+-- de Demandas\<caminho> e os resultados vão para
 -- Processados\SP_<ano>_<número>\<o mesmo caminho>, uma pasta que precisa estar
--- vazia quando o PA começa.
+-- vazia quando a primeira etapa (o PA, ou o IPED numa imagem .E01) começa.
 --
 -- A saída padrão e a de erro dos programas vão para o log da demanda, em
 -- 'ambDirLogs' (ver "Etapas.Programa").
@@ -36,7 +36,8 @@ import Ambiente
 import ArquivosDemanda (arquivoLogDemanda)
 import ConfigWorker (ConfigIPED (..), ConfigPA (..), ConfigWorker (..), Funcao (..), tipoDaFuncao)
 import Domain.Pastas
-  ( arquivoEvidencia, caminhoCompartilhadoDe, caminhoDoResultado, caminhoLocal, subpastaProcessadosIPED )
+  ( TipoEvidencia (..), caminhoCompartilhadoDe, caminhoDoResultado, caminhoLocal, subpastaProcessadosIPED
+  , tipoDaEntrada )
 import Domain.Protocol
 import Domain.Types
 import Etapas.Compactacao (compactarResultados)
@@ -117,7 +118,10 @@ executarDemanda amb demanda = do
 -- | Etapa do PA: processa a extração e devolve a mensagem com o UFDR gerado,
 -- como caminho da pasta compartilhada.
 etapaPA :: Contexto -> FilePath -> ConfigPA -> Passo MsgDoWorker
-etapaPA ctx raiz configPA =
+etapaPA ctx raiz configPA
+  | tipoDaEntrada entrada /= Just ExtracaoCellebrite =
+      pure (Left (Falha ("A demanda chegou ao PA sem uma extração .ufdx: " <> unCaminho entrada <> ".")))
+  | otherwise =
   -- Antes de criar qualquer coisa, para não deixar uma pasta de resultados
   -- vazia por causa de um caminho errado
   comoFalha (verificarEntrada evidencia) >>? \() ->
@@ -127,22 +131,31 @@ etapaPA ctx raiz configPA =
     Just relativo -> Right (PAConcluido (ctxDemandaId ctx) relativo)
     Nothing -> Left (Falha ("O UFDR foi gerado fora da pasta compartilhada: " <> T.pack ufdr <> "."))
   where
-    evidencia = caminhoLocal raiz (demandaEntrada (ctxDemanda ctx)) </> arquivoEvidencia
+    entrada = demandaEntrada (ctxDemanda ctx)
+    evidencia = caminhoLocal raiz entrada
 
--- | Etapa do IPED: processa o que o PA gerou, compacta os resultados e devolve
--- a mensagem de fim da demanda.
+-- | Etapa do IPED: processa o que o PA gerou (o UFDR) ou a imagem .E01,
+-- compacta os resultados e devolve a mensagem de fim da demanda.
 etapaIPED :: Contexto -> FilePath -> ConfigIPED -> CaminhoCompartilhado -> Passo MsgDoWorker
-etapaIPED ctx raiz configIPED resultado = case demandaEntradaIped (ctxDemanda ctx) of
-  Nothing -> pure (Left (Falha "A demanda chegou ao IPED sem o UFDR gerado pelo PA."))
-  Just entrada -> do
-    let ufdr = caminhoLocal raiz entrada
-    comoFalha (verificarEntrada ufdr) >>? \() ->
-      comoFalha (verificarSaidaIped (ctxPasta ctx)) >>? \() ->
-      executarIPED ctx (ipedPrograma configIPED) ufdr >>? \() ->
-      compactarResultados ctx (ipedCompactador configIPED) >>? \() ->
-      pure (Right (DemandaConcluida (ctxDemandaId ctx) resultado))
+etapaIPED ctx raiz configIPED resultado =
+  case (demandaEntradaIped demanda, tipoDaEntrada (demandaEntrada demanda)) of
+    (Nothing, _) -> pure (Left (Falha "A demanda chegou ao IPED sem o que processar (o UFDR gerado pelo PA ou a imagem .E01)."))
+    (_, Nothing) -> pure (Left (Falha ("A evidência da demanda não é um .ufdx nem um .E01: " <> unCaminho (demandaEntrada demanda) <> ".")))
+    (Just entrada, Just tipo) -> do
+      let arquivo = caminhoLocal raiz entrada
+          -- Sem o PA, é o IPED que começa a pasta de resultados
+          prepararSaida = case tipo of
+            ImagemE01 -> prepararPasta (ctxPasta ctx)
+            ExtracaoCellebrite -> verificarSaidaIped (ctxPasta ctx) tipo
+      comoFalha (verificarEntrada arquivo) >>? \() ->
+        comoFalha prepararSaida >>? \() ->
+        executarIPED ctx tipo (ipedPrograma configIPED) arquivo >>? \() ->
+        compactarResultados ctx tipo (ipedCompactador configIPED) >>? \() ->
+        pure (Right (DemandaConcluida (ctxDemandaId ctx) resultado))
+  where
+    demanda = ctxDemanda ctx
 
--- | O arquivo a processar precisa existir. O orquestrador confere a extração no
+-- | O arquivo a processar precisa existir. O orquestrador confere a evidência no
 -- envio do formulário, mas a pasta pode ter mudado até a etapa começar.
 verificarEntrada :: FilePath -> IO (Either Text ())
 verificarEntrada arquivo = do
@@ -163,9 +176,9 @@ prepararPasta pasta = do
                <> ". Ela não é usada, para não misturar resultados de processamentos diferentes.")
 
 -- | A saída do IPED não pode ter conteúdo de um processamento anterior.
-verificarSaidaIped :: FilePath -> IO (Either Text ())
-verificarSaidaIped pasta = do
-  let saida = pasta </> subpastaProcessadosIPED
+verificarSaidaIped :: FilePath -> TipoEvidencia -> IO (Either Text ())
+verificarSaidaIped pasta tipo = do
+  let saida = pasta </> subpastaProcessadosIPED tipo
   existe <- doesDirectoryExist saida
   conteudo <- if existe then listDirectory saida else pure []
   pure $ if null conteudo

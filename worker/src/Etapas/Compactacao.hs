@@ -14,7 +14,7 @@ import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 
 import ConfigWorker (Programa)
-import Domain.Pastas (arquivoCompactado, arquivoSenhaCompactado, subpastaProcessadosIPED, subpastaProcessadosPA)
+import Domain.Pastas (TipoEvidencia, arquivoCompactado, arquivoSenhaCompactado, subpastasCompactadas)
 import Domain.Types (EtapaProcessamento (CalculandoHash, Compactando))
 import Etapas.Contexto
 import Etapas.Programa
@@ -22,11 +22,12 @@ import HashArquivo (gravarHashRegistrado)
 import Senha (gerarSenha)
 import Util (tentar)
 
--- | Compacta as saídas do PA e do IPED num único .7z com senha e grava o hash
--- dele. O -mhe=on criptografa também os nomes dos arquivos. A senha é gravada
--- antes da compactação, para que nunca exista um .7z sem a senha dele.
-compactarResultados :: Contexto -> Programa -> Passo ()
-compactarResultados ctx compactador = do
+-- | Compacta as saídas da demanda (as do PA e do IPED, ou só a do IPED numa
+-- imagem .E01; ver 'subpastasCompactadas') num único .7z com senha e grava o
+-- hash dele. O -mhe=on criptografa também os nomes dos arquivos. A senha é
+-- gravada antes da compactação, para que nunca exista um .7z sem a senha dele.
+compactarResultados :: Contexto -> TipoEvidencia -> Programa -> Passo ()
+compactarResultados ctx tipo compactador = do
   etapa ctx Compactando
   senha <- gerarSenha
   let segredo = T.unpack senha
@@ -37,7 +38,7 @@ compactarResultados ctx compactador = do
     else
       comoFalha (gravarSenha caminhoSenha senha) >>? \() ->
       rodar ctx "7-Zip" compactador pasta
-        ["a", "-t7z", "-mx=5", "-mhe=on", "-p" <> segredo, "--", arquivoCompactado, subpastaProcessadosPA, subpastaProcessadosIPED]
+        (["a", "-t7z", "-mx=5", "-mhe=on", "-p" <> segredo, "--", arquivoCompactado] <> subpastasCompactadas tipo)
         opcoes >>? \() ->
       rodar ctx "7-Zip (teste do arquivo)" compactador pasta ["t", "-p" <> segredo, "--", arquivoCompactado] opcoes >>? \() -> do
         anotar ctx ("resultados compactados em " <> T.pack caminhoCompactado <> "; senha em " <> T.pack caminhoSenha)
