@@ -37,30 +37,33 @@ Ao atualizar, atualize todos juntos (ver [Atualização](#atualização)).
 
 ## 1. Compilação
 
-O projeto usa o GHC 9.10.3 e o cabal, instalados pelo
-[GHCup](https://www.haskell.org/ghcup/). Os executáveis gerados não dependem do
-GHC: podem ser compilados numa máquina e copiados para outra do mesmo sistema
-(no Linux, com a mesma versão do Ubuntu ou mais nova).
+O projeto usa o GHC 9.10. No Ubuntu, ele é compilado pelo Nix, com o
+`flake.nix` do projeto; no Windows, pelo
+[GHCup](https://www.haskell.org/ghcup/).
 
 ### No Ubuntu (orquestrador e worker de IPED)
 
-```sh
-sudo apt install build-essential curl libffi-dev libgmp-dev libncurses-dev zlib1g-dev pkg-config
-curl --proto '=https' --tlsv1.2 -sSf https://get-ghcup.haskell.org | sh
-ghcup install ghc 9.10.3 --set
-ghcup install cabal --set
-```
-
-Abra um novo terminal (para o PATH incluir o GHCup) e, na pasta do projeto:
+As máquinas já têm o Nix (instalador da Determinate Systems, com flakes
+habilitados). Cada executável é instalado num perfil do Nix próprio, fora da
+pasta pessoal de qualquer usuário, para que o serviço não dependa de uma conta
+de administrador. O perfil também protege o executável da coleta de lixo do Nix
+(`nix-collect-garbage`) e guarda as versões anteriores. Na pasta do projeto:
 
 ```sh
-cabal update
-cabal install exe:orchestrator exe:worker --installdir="$HOME/orqfor-bin" --install-method=copy --overwrite-policy=always
-sudo install -m 755 "$HOME/orqfor-bin/orchestrator" "$HOME/orqfor-bin/worker" /usr/local/bin/
+# na máquina do orquestrador
+sudo nix profile add --profile /nix/var/nix/profiles/orquestrador-forense .#orchestrator
+# na máquina do worker de IPED
+sudo nix profile add --profile /nix/var/nix/profiles/orquestrador-forense-worker .#worker
 ```
 
-Na máquina do orquestrador só é necessário o `orchestrator`; na do worker de
-IPED, só o `worker`.
+O Nix só enxerga os arquivos que o git acompanha: numa cópia do repositório com
+arquivos novos, rode `git add` antes.
+
+Os executáveis ficam em
+`/nix/var/nix/profiles/orquestrador-forense/bin/orchestrator` e
+`/nix/var/nix/profiles/orquestrador-forense-worker/bin/worker`, que são os
+caminhos usados nos arquivos `.service`. Para voltar à versão anterior:
+`sudo nix profile rollback --profile <perfil>` e reiniciar o serviço.
 
 ### No Windows (worker de PA)
 
@@ -134,7 +137,7 @@ o orquestrador não sabe das pastas que o systemd define e procuraria a
 configuração na pasta do usuário.
 
 ```sh
-o() { sudo -u orquestrador /usr/local/bin/orchestrator --config /etc/orquestrador-forense/orquestrador.json "$@"; }
+o() { sudo -u orquestrador /nix/var/nix/profiles/orquestrador-forense/bin/orchestrator --config /etc/orquestrador-forense/orquestrador.json "$@"; }
 o worker adicionar WIN-PA-01 --tipo pa
 o worker adicionar LNX-IPED-01 --tipo iped
 o worker listar
@@ -212,7 +215,7 @@ de `worker/worker-iped.exemplo.json`:
 - `pastaCompartilhada`: a raiz da pasta compartilhada nesta máquina.
 
 **Serviço.** Copie `worker/linux/orquestrador-forense-worker.service` e ajuste
-`User`, `Group`, `ExecStart` e `RequiresMountsFor`:
+`User`, `Group` e `RequiresMountsFor`:
 
 ```sh
 sudo cp worker/linux/orquestrador-forense-worker.service /etc/systemd/system/
@@ -308,15 +311,30 @@ orquestrador); não é preciso liberar nada na entrada.
 1. Espere os workers terminarem o que estão processando (o painel de workers
    mostra quais estão ocupados). Uma demanda interrompida fica com erro e
    precisa ser enviada de novo.
-2. Compile as novas versões do orquestrador e dos workers.
+2. No Ubuntu, na pasta do projeto já atualizada, compile e instale as novas
+   versões. O serviço que está rodando continua com a versão antiga até ser
+   reiniciado.
+
+   ```sh
+   # na máquina do orquestrador
+   sudo nix profile upgrade --profile /nix/var/nix/profiles/orquestrador-forense orchestrator
+   # na máquina do worker de IPED
+   sudo nix profile upgrade --profile /nix/var/nix/profiles/orquestrador-forense-worker worker
+   ```
+
+   O último argumento é o nome do pacote no perfil, mostrado por
+   `nix profile list --profile <perfil>`.
 3. Pare os workers e o orquestrador:
    `sudo systemctl stop orquestrador-forense-worker` no worker de IPED, encerrar
    o `worker.exe` no Windows, `sudo systemctl stop orquestrador-forense` no
    orquestrador.
-4. Substitua os executáveis e inicie o orquestrador. Se a versão nova mudar o
+4. No Windows, rode o `cabal install` da compilação (com o worker parado, porque
+   o Windows não deixa substituir um executável em uso). Inicie o orquestrador
+   (`sudo systemctl start orquestrador-forense`). Se a versão nova mudar o
    banco, ele faz a migração na inicialização, depois de copiar o banco para
    `orquestrador.db.antes-v<N>`.
-5. Inicie os workers.
+5. Inicie os workers (`sudo systemctl start orquestrador-forense-worker` no
+   worker de IPED; no Windows, a tarefa agendada ou um novo logon).
 
 Um worker que ficou com resultados pendentes (por exemplo, desligado no meio de
 uma entrega) os envia na próxima conexão.

@@ -1,7 +1,7 @@
 # Serviço do systemd do orquestrador (Linux). Ver INSTALACAO.md.
 #
-# Ajuste User/Group, ExecStart e RequiresMountsFor (a pasta
-# "pastaCompartilhada" do orquestrador.json).
+# Ajuste User/Group e RequiresMountsFor (a pasta "pastaCompartilhada" do
+# orquestrador.json). O executável vem do perfil do Nix criado na instalação.
 
 [Unit]
 Description=Orquestrador Forense - orquestrador
@@ -13,7 +13,7 @@ RequiresMountsFor=/mnt/shared
 Type=simple
 User=orquestrador
 Group=orquestrador
-ExecStart=/usr/local/bin/orchestrator --config /etc/orquestrador-forense/orquestrador.json
+ExecStart=/nix/var/nix/profiles/orquestrador-forense/bin/orchestrator --config /etc/orquestrador-forense/orquestrador.json
 # orquestrador.json em /etc/orquestrador-forense; banco, cópias de segurança
 # das migrações e logs das demandas em /var/lib/orquestrador-forense (ver
 # Diretorios.hs)

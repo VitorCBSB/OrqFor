@@ -10,8 +10,9 @@
 # Acompanhar: journalctl -u orquestrador-forense-worker -f
 #
 # Ajuste User/Group (o usuário precisa ler e gravar na pasta compartilhada e
-# executar o IPED e o 7-Zip), ExecStart e RequiresMountsFor (a pasta
-# "pastaCompartilhada" do worker.json).
+# executar o IPED e o 7-Zip) e RequiresMountsFor (a pasta "pastaCompartilhada"
+# do worker.json). O executável vem do perfil do Nix criado na instalação (ver
+# INSTALACAO.md).
 
 [Unit]
 Description=Orquestrador Forense - worker de IPED
@@ -23,7 +24,7 @@ RequiresMountsFor=/mnt/shared
 Type=simple
 User=iped
 Group=iped
-ExecStart=/usr/local/bin/worker
+ExecStart=/nix/var/nix/profiles/orquestrador-forense-worker/bin/worker
 # worker.json em /etc/orquestrador-forense-worker; resultados pendentes e logs
 # das demandas em /var/lib/orquestrador-forense-worker (ver Diretorios.hs)
 ConfigurationDirectory=orquestrador-forense-worker
