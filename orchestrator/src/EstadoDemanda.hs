@@ -13,15 +13,17 @@ module EstadoDemanda
   , estadoDaEtapa
   , estadosEmExecucao
   , estadosNaoConcluidos
+  , filaDoTipo
   ) where
 
 import Data.Text (Text)
 import Database.SQLite.Simple.ToField (ToField (..))
 
-import Domain.Types (EtapaProcessamento (..))
+import Domain.Types (EtapaProcessamento (..), TipoWorker (..))
 
 data EstadoDemanda
-  = EstadoNaFila
+  = EstadoNaFilaPA
+  | EstadoNaFilaIPED
   | EstadoInicializando
   | EstadoExecutandoPA
   | EstadoExecutandoIPED
@@ -34,7 +36,8 @@ data EstadoDemanda
 
 -- | Id na tabela @estados_processamento@.
 idEstado :: EstadoDemanda -> Int
-idEstado EstadoNaFila         = 1
+idEstado EstadoNaFilaIPED = 10
+idEstado EstadoNaFilaPA         = 1
 idEstado EstadoInicializando  = 2
 idEstado EstadoExecutandoPA   = 3
 idEstado EstadoExecutandoIPED = 4
@@ -46,7 +49,8 @@ idEstado EstadoCalculandoHash = 9
 
 -- | Coluna @codigo@ da tabela @estados_processamento@.
 codigoEstado :: EstadoDemanda -> Text
-codigoEstado EstadoNaFila         = "NA_FILA"
+codigoEstado EstadoNaFilaPA       = "NA_FILA_PA"
+codigoEstado EstadoNaFilaIPED     = "NA_FILA_IPED"
 codigoEstado EstadoInicializando  = "INICIALIZANDO"
 codigoEstado EstadoExecutandoPA   = "EXECUTANDO_PA"
 codigoEstado EstadoExecutandoIPED = "EXECUTANDO_IPED"
@@ -77,4 +81,9 @@ estadosEmExecucao = [EstadoInicializando, EstadoExecutandoPA, EstadoExecutandoIP
 -- | Demanda que ainda não terminou: na fila ou em execução. É o que o filtro
 -- "Em andamento" da interface Web exibe.
 estadosNaoConcluidos :: [EstadoDemanda]
-estadosNaoConcluidos = EstadoNaFila : estadosEmExecucao
+estadosNaoConcluidos = EstadoNaFilaPA : EstadoNaFilaIPED : estadosEmExecucao
+
+-- | Fila de onde os workers de cada tipo tiram demandas.
+filaDoTipo :: TipoWorker -> EstadoDemanda
+filaDoTipo WorkerPA = EstadoNaFilaPA
+filaDoTipo WorkerIPED = EstadoNaFilaIPED

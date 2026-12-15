@@ -27,6 +27,7 @@ import Database
   ( atualizarEtapaDemandaDB
   , atualizarHeartbeatWorkerDB
   , concluirDemandaDB
+  , concluirPADB
   , devolverDemandaParaFilaDB
   , registrarFalhaDemandaDB
   , registrarLogsDemandaDB
@@ -73,7 +74,7 @@ aceitarWorker state pending = do
      Just v | v /= versaoProtocolo -> recusarPorVersao (Just v)
      Nothing -> recusarPorVersao Nothing
      Just _ -> case Aeson.eitherDecode rawMsg of
-      Right (HandshakeWorker _ wid@(WorkerId widTexto) estadoInicial pendentes) -> do
+      Right (HandshakeWorker _ wid@(WorkerId widTexto) tipoInformado estadoInicial pendentes) -> do
         -- Um worker inativo pode se conectar (para entregar resultados pendentes),
         -- mas não recebe demandas novas (ver o despachante).
         cadastro <- buscarCadastroWorkerDB (stDb state) wid
@@ -82,7 +83,14 @@ aceitarWorker state pending = do
             registrar "WS" $ "Conexão recusada para worker não cadastrado: " <> widTexto
             WS.sendTextData conn (Aeson.encode (HandshakeRecusado "Worker não cadastrado no orquestrador."))
             WS.sendClose conn ("Recusado" :: T.Text)
-         Just ativo -> do
+         Just (_, tipoCadastrado) | tipoCadastrado /= tipoInformado -> do
+            let motivo = "O worker " <> widTexto <> " está cadastrado como " <> codigoTipoWorker tipoCadastrado
+                  <> ", mas se apresentou como " <> codigoTipoWorker tipoInformado
+                  <> ". Corrija o campo \"tipo\" do worker.json ou o cadastro do worker."
+            registrar "WS" $ "Conexão recusada: " <> motivo
+            WS.sendTextData conn (Aeson.encode (HandshakeRecusado motivo))
+            WS.sendClose conn ("Recusado" :: T.Text)
+         Just (ativo, tipo) -> do
             agora <- getCurrentTime
             atualizarHeartbeatWorkerDB (stDb state) wid agora
             -- Precisa ocorrer ANTES de registrar o worker no STM: depois do registro
@@ -96,12 +104,13 @@ aceitarWorker state pending = do
             forM_ anterior $ \antiga -> do
               registrar "WS" $ "Worker " <> widTexto <> " reconectou; encerrando conexão anterior."
               void $ tentar (WS.sendClose antiga ("Substituida por nova conexao" :: T.Text))
-            registrar "WS" $ "Worker conectado e autenticado: " <> widTexto <> " | Estado: " <> exibirEstado estadoInicial
+            registrar "WS" $ "Worker conectado e autenticado: " <> widTexto <> " | Tipo: " <> codigoTipoWorker tipo
+              <> " | Estado: " <> exibirEstado estadoInicial
               <> if ativo then "" else " | INATIVO: não receberá demandas novas"
             WS.sendTextData conn (Aeson.encode HandshakeAceito)
 
             -- Mantém a escuta de heartbeats e garante remoção do STM ao desconectar
-            loopMensagensWorker state wid conn
+            loopMensagensWorker state wid tipo conn
               `EX.finally` do
                 atomically $ removerWorkerSTM state wid token
                 registrar "WS" $ "Worker desconectado: " <> widTexto
@@ -131,8 +140,8 @@ motivoVersaoIncompativel versao = case versao of
 
 -- | Recebe e processa mensagens do worker até a conexão cair ou o worker ficar
 -- em silêncio por mais de 'limiteSilencioSegundos' (conexão meio aberta).
-loopMensagensWorker :: AppState -> WorkerId -> WS.Connection -> IO ()
-loopMensagensWorker state wid@(WorkerId widTexto) conn = do
+loopMensagensWorker :: AppState -> WorkerId -> TipoWorker -> WS.Connection -> IO ()
+loopMensagensWorker state wid@(WorkerId widTexto) tipo conn = do
   -- Falhas de conexão (fechamento, erro de socket) encerram o laço e são
   -- registradas. Exceções assíncronas (ex.: ThreadKilled) são repropagadas.
   resultado <- tentar laco
@@ -189,6 +198,15 @@ loopMensagensWorker state wid@(WorkerId widTexto) conn = do
               else widTexto <> " informou a etapa " <> T.pack (show etapa) <> " para a demanda "
                      <> exibirDemanda did <> ", que não está em execução; ignorada."
 
+        Right (PAConcluido did ufdr) -> do
+          aplicado <- concluirPADB (stDb state) did wid ufdr
+          atomically $ liberarWorkerSTM state wid did
+          registrar "WS" $ if aplicado
+            then widTexto <> " concluiu o PA da demanda " <> exibirDemanda did <> " (UFDR em " <> unCaminho ufdr
+                   <> "); ela passou para a fila do IPED."
+            else widTexto <> " informou o PA concluído da demanda " <> exibirDemanda did
+                   <> ", que não está mais com ele; ignorado."
+          confirmarResultado did
         Right (DemandaConcluida did saida) -> do
           agora <- getCurrentTime
           concluirDemandaDB (stDb state) did saida agora
@@ -219,7 +237,7 @@ loopMensagensWorker state wid@(WorkerId widTexto) conn = do
           <> T.pack (show (BL.length bytes)) <> " bytes); ignorada."
       Just (did, pacote) -> do
         let dir = stDirLogsDemandas state
-        gravarLogsDemanda dir did pacote
+        gravarLogsDemanda dir did tipo pacote
         agora <- getCurrentTime
         existe <- registrarLogsDemandaDB (stDb state) did agora
         if existe

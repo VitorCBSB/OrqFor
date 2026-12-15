@@ -11,24 +11,27 @@ import qualified Data.Map.Strict as Map
 import Lucid
 
 import Database (WorkerCadastrado (..))
-import Domain.Types (EstadoWorker (..), WorkerId (..))
+import qualified Data.Text as T
+import Domain.Types (EstadoWorker (..), WorkerId (..), codigoTipoWorker)
 import Log (exibirDemanda)
 import Web.Views.Layout (corErro, formatarHoraBrasilia)
 
 -- | Recebe os workers cadastrados e o estado dos que estão conectados.
 fragmentoWorkers :: [WorkerCadastrado] -> Map WorkerId EstadoWorker -> Html ()
 fragmentoWorkers [] _ =
-  p_ $ small_ "Nenhuma máquina cadastrada. Cadastre com \"orchestrator worker adicionar ID\"."
+  p_ $ small_ "Nenhuma máquina cadastrada. Cadastre com \"orchestrator worker adicionar ID --tipo pa|iped\"."
 fragmentoWorkers workers conectados =
   table_ $ do
     thead_ $
       tr_ $ do
         th_ "Máquina"
+        th_ "Tipo"
         th_ "Situação"
         th_ "Último contato"
     tbody_ $
       forM_ workers $ \w -> tr_ $ do
         td_ $ toHtml (unWorkerId (wcId w))
+        td_ $ toHtml (T.toUpper (codigoTipoWorker (wcTipo w)))
         td_ $ do
           situacao (Map.lookup (wcId w) conectados)
           unless (wcAtivo w) $ do

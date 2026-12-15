@@ -1,12 +1,13 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Pacote .zip com os logs de uma demanda, enviado ao orquestrador para ser
--- baixado pela interface Web. Contém:
+-- | Pacote .zip com os logs da etapa de uma demanda feita por este worker,
+-- enviado ao orquestrador, que junta os pacotes das etapas (PA e IPED) para
+-- download pela interface Web. Contém:
 --
--- * o log da demanda (saída de todos os programas executados);
--- * as capturas de tela feitas quando o Physical Analyzer falhou;
--- * o log do Physical Analyzer;
--- * o log do IPED;
+-- * o log da demanda neste worker (saída de todos os programas executados);
+-- * no worker de PA, as capturas de tela feitas quando o Physical Analyzer
+--   falhou e o log do Physical Analyzer;
+-- * no worker de IPED, o log do IPED;
 -- * um LEIA-ME, se algum desses não foi encontrado.
 --
 -- Os logs do Physical Analyzer e do IPED só entram se tiverem sido modificados
@@ -20,7 +21,6 @@ module PacoteLogs
 import Control.Monad (filterM, forM)
 import qualified Data.ByteString as BS
 import Data.Char (toLower)
-import Data.Either (rights)
 import Data.List (isPrefixOf, isSuffixOf, maximumBy)
 import Data.Ord (comparing)
 import Data.Text (Text)
@@ -38,7 +38,7 @@ import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
 
 import ArquivosDemanda (arquivoLeiaMe, ehCapturaDaDemanda)
 import ConfigWorker (Programa (..))
-import Domain.Types (DemandaId (..))
+import Domain.Types (DemandaId (..), TipoWorker (..))
 import Pendentes (arquivoLogsPendentes)
 import Util (tentar)
 
@@ -46,21 +46,23 @@ import Util (tentar)
 -- dele. O .zip é criado pelo 7-Zip que o worker já usa para os resultados.
 montarPacoteLogs
   :: Programa    -- ^ 7-Zip
+  -> TipoWorker  -- ^ a etapa feita por este worker: define quais logs entram
   -> FilePath    -- ^ pasta dos logs das demandas
   -> FilePath    -- ^ pasta de pendentes
   -> DemandaId
   -> UTCTime     -- ^ início da demanda
   -> FilePath    -- ^ log da demanda
   -> IO (Either Text FilePath)
-montarPacoteLogs compactador dirLogs dirPendentes did inicio arquivoLog = do
+montarPacoteLogs compactador tipo dirLogs dirPendentes did inicio arquivoLog = do
   existeLog <- doesFileExist arquivoLog
-  capturas <- capturasDaDemanda dirLogs did
-  logPA <- localizarLogPA inicio
-  logIped <- localizarLogIped arquivoLog inicio
+  -- As capturas de tela e o log do Physical Analyzer só existem no worker de PA;
+  -- o log do IPED, só no de IPED
+  (capturas, logEtapa) <- case tipo of
+    WorkerPA -> (,) <$> capturasDaDemanda dirLogs did <*> (Just . ("Physical Analyzer",) <$> localizarLogPA inicio)
+    WorkerIPED -> (,) [] . Just . ("IPED",) <$> localizarLogIped arquivoLog inicio
   let faltas = [ "Log da demanda não encontrado: " <> T.pack arquivoLog <> "." | not existeLog ]
-            <> [ "Log do Physical Analyzer não encontrado: " <> m <> "." | Left m <- [logPA] ]
-            <> [ "Log do IPED não encontrado: " <> m <> "." | Left m <- [logIped] ]
-      arquivos = [ arquivoLog | existeLog ] <> capturas <> rights [logPA, logIped]
+            <> [ "Log do " <> programa <> " não encontrado: " <> m <> "." | Just (programa, Left m) <- [logEtapa] ]
+      arquivos = [ arquivoLog | existeLog ] <> capturas <> [ a | Just (_, Right a) <- [logEtapa] ]
       leiaMe = arquivoLeiaMe dirLogs did
       destino = arquivoLogsPendentes dirPendentes did
       temporario = destino <> ".tmp"

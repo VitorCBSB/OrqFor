@@ -5,14 +5,23 @@
 -- Fica aqui o que varia de máquina para máquina. O que precisa ser igual no
 -- worker e no orquestrador (porta, caminho do WebSocket, heartbeat) fica no
 -- módulo "Configuracao" do projeto shared.
+--
+-- Cada worker faz um só tipo de tarefa (campo "tipo"): os de PA rodam no
+-- Windows, os de IPED no Linux. As seções de um tipo não podem aparecer na
+-- configuração do outro, para que um worker.json copiado de outra máquina não
+-- passe despercebido.
 module ConfigWorker
   ( ConfigWorker (..)
+  , Funcao (..)
+  , ConfigPA (..)
   , Programa (..)
   , Resolucao (..)
+  , tipoDaFuncao
   , carregarConfig
   ) where
 
 import qualified Data.Aeson as Aeson
+import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Data.Text as T
 import GHC.Generics (Generic)
@@ -21,48 +30,70 @@ import System.FilePath ((</>))
 
 import ConfigIni (lerIni)
 import ConfigJson (lerConfigJson, opcoesConfig)
-import Domain.Types (WorkerId (..))
 import Domain.Pastas (arquivoEvidencia, pastaEntradas, pastaResultados)
+import Domain.Types (TipoWorker (..), WorkerId (..), codigoTipoWorker)
 import ScriptPA (AjustesScript (..), ajustarConfigIni, caminhoConfigIni)
 import Util (tentar)
 
--- | Exemplo de arquivo (worker.json):
+-- | Exemplos de arquivo (worker.json). Worker de PA, no Windows:
 --
 -- > {
+-- >   "tipo": "pa",
 -- >   "orquestrador": "10.0.0.5",
--- >   "workerId": "WIN-WORKER-01",
--- >   "pa":   { "executavel": "C:\\Users\\PA\\Desktop\\PA_Auto\\run_ahk.bat", "argumentos": [] },
--- >   "iped": { "executavel": "C:\\IPED\\iped.exe", "argumentos": [] },
+-- >   "workerId": "WIN-PA-01",
+-- >   "pa": { "executavel": "C:\\Users\\PA\\Desktop\\PA_Auto\\run_ahk.bat", "argumentos": [] },
 -- >   "compactador": { "executavel": "C:\\Program Files\\7-Zip\\7z.exe", "argumentos": [] },
 -- >   "pastaCompartilhada": "\\\\servidor\\Compartilhado",
 -- >   "resolucao": { "largura": 1920, "altura": 1080 },
 -- >   "escala": 100
 -- > }
+--
+-- Worker de IPED, no Linux:
+--
+-- > {
+-- >   "tipo": "iped",
+-- >   "orquestrador": "10.0.0.5",
+-- >   "workerId": "LNX-IPED-01",
+-- >   "iped": { "executavel": "/opt/iped/iped.sh", "argumentos": [] },
+-- >   "compactador": { "executavel": "/usr/bin/7zz", "argumentos": [] },
+-- >   "pastaCompartilhada": "/mnt/shared"
+-- > }
 data ConfigWorker = ConfigWorker
-  { cfgOrquestrador  :: String
+  { cfgOrquestrador       :: String
     -- ^ Endereço (IP ou nome) da máquina do orquestrador
-  , cfgWorkerId      :: WorkerId
-    -- ^ Precisa estar cadastrado e ativo na tabela workers do orquestrador
-  , cfgPa            :: Programa
-    -- ^ Programa que roda o script do Physical Analyzer (ex.: run_ahk.bat). O
-    -- config.ini do script precisa estar na mesma pasta. Roda nessa pasta.
-  , cfgIped          :: Programa
-    -- ^ Programa do IPED (ex.: iped.exe, ou java com "-jar" e o iped.jar nos
-    -- argumentos). O worker acrescenta "-d <ufdr> -o <saída> --portable" e,
-    -- se o perfil escolhido não for o padrão, "-profile <perfil>".
-  , cfgCompactador   :: Programa
-    -- ^ 7-Zip de linha de comando (7z.exe), que compacta os resultados
+  , cfgWorkerId           :: WorkerId
+    -- ^ Precisa estar cadastrado e ativo na tabela workers do orquestrador, com
+    -- o mesmo tipo
+  , cfgFuncao             :: Funcao
+  , cfgCompactador        :: Programa
+    -- ^ 7-Zip de linha de comando (7z.exe ou 7zz), que compacta os resultados
+    -- (IPED) e os pacotes de logs (os dois tipos)
   , cfgPastaCompartilhada :: FilePath
     -- ^ Raiz da pasta compartilhada, com as pastas Demandas e Processados
     -- (ver "Domain.Pastas")
-  , cfgResolucao     :: Maybe Resolucao
+  } deriving (Show)
+
+-- | O que o worker processa, com o que cada tipo precisa.
+data Funcao
+  = ProcessaPA ConfigPA
+  | ProcessaIPED Programa
+    -- ^ Programa do IPED (ex.: iped.sh, ou java com "-jar" e o iped.jar nos
+    -- argumentos). O worker acrescenta "-d <ufdr> -o <saída> --portable" e,
+    -- se o perfil escolhido não for o padrão, "-profile <perfil>".
+  deriving (Show)
+
+data ConfigPA = ConfigPA
+  { paScript    :: Programa
+    -- ^ Programa que roda o script do Physical Analyzer (ex.: run_ahk.bat). O
+    -- config.ini do script precisa estar na mesma pasta. Roda nessa pasta.
+  , paResolucao :: Maybe Resolucao
     -- ^ Resolução de tela exigida pelo script. Com outra resolução, o worker se
     -- declara indisponível e não recebe demandas. Opcional: sem o campo, a
     -- resolução não é verificada.
-  , cfgEscala        :: Maybe Int
+  , paEscala    :: Maybe Int
     -- ^ Escala de tela exigida, em porcentagem (ex.: 100). Mesmo comportamento
-    -- e mesma opcionalidade de 'cfgResolucao'.
-  } deriving (Show, Generic)
+    -- e mesma opcionalidade de 'paResolucao'.
+  } deriving (Show)
 
 data Programa = Programa
   { progExecutavel :: FilePath
@@ -75,9 +106,27 @@ data Resolucao = Resolucao
   , altura  :: Int
   } deriving (Show, Eq, Generic)
 
--- | Campos do JSON: ver 'opcoesConfig' (ex.: cfgWorkerId -> workerId).
-instance Aeson.FromJSON ConfigWorker where
-  parseJSON = Aeson.genericParseJSON (opcoesConfig "cfg")
+tipoDaFuncao :: Funcao -> TipoWorker
+tipoDaFuncao (ProcessaPA _) = WorkerPA
+tipoDaFuncao (ProcessaIPED _) = WorkerIPED
+
+-- | O arquivo como escrito: as seções de cada tipo são opcionais aqui e
+-- conferidas em 'carregarConfig'.
+data ArquivoConfig = ArquivoConfig
+  { acTipo               :: TipoWorker
+  , acOrquestrador       :: String
+  , acWorkerId           :: WorkerId
+  , acPa                 :: Maybe Programa
+  , acIped               :: Maybe Programa
+  , acCompactador        :: Programa
+  , acPastaCompartilhada :: FilePath
+  , acResolucao          :: Maybe Resolucao
+  , acEscala             :: Maybe Int
+  } deriving (Generic)
+
+-- | Campos do JSON: ver 'opcoesConfig' (ex.: acWorkerId -> workerId).
+instance Aeson.FromJSON ArquivoConfig where
+  parseJSON = Aeson.genericParseJSON (opcoesConfig "ac")
 
 instance Aeson.FromJSON Programa where
   parseJSON = Aeson.genericParseJSON (opcoesConfig "prog")
@@ -94,53 +143,78 @@ instance Aeson.FromJSON Resolucao where
 carregarConfig :: FilePath -> IO (Either Text ConfigWorker)
 carregarConfig caminho = lerConfigJson caminho >>= either (pure . Left) validar
   where
-    validar cfg = do
-      let pa = progExecutavel (cfgPa cfg)
-          iped = progExecutavel (cfgIped cfg)
-          compactador = progExecutavel (cfgCompactador cfg)
-      paExiste <- doesFileExist pa
-      ipedExiste <- doesFileExist iped
-      compactadorExiste <- doesFileExist compactador
-      let raiz = cfgPastaCompartilhada cfg
+    validar ac = do
+      let raiz = acPastaCompartilhada ac
+          compactador = progExecutavel (acCompactador ac)
           subpastas = [ raiz </> T.unpack p | p <- [pastaEntradas, pastaResultados] ]
+      compactadorExiste <- doesFileExist compactador
       subpastasExistem <- mapM doesDirectoryExist subpastas
-      problemasIni <- if paExiste then verificarConfigIni cfg else pure []
-      let vazios = [ campo | (campo, valor) <- [ ("orquestrador", T.pack (cfgOrquestrador cfg))
-                                                , ("workerId", unWorkerId (cfgWorkerId cfg)) ]
+      (problemasFuncao, mFuncao) <- validarFuncao raiz ac
+      let vazios = [ campo | (campo, valor) <- [ ("orquestrador", T.pack (acOrquestrador ac))
+                                                , ("workerId", unWorkerId (acWorkerId ac)) ]
                            , T.null (T.strip valor) ]
-          resolucaoInvalida = case cfgResolucao cfg of
-            Just (Resolucao l a) | l <= 0 || a <= 0 -> True
-            _ -> False
           problemas = [ "o campo \"" <> campo <> "\" está vazio" | campo <- vazios ]
-                   <> [ "o executável do campo \"pa\" não existe: " <> T.pack pa | not paExiste ]
-                   <> [ "o executável do campo \"iped\" não existe: " <> T.pack iped | not ipedExiste ]
+                   <> problemasFuncao
                    <> [ "o executável do campo \"compactador\" não existe: " <> T.pack compactador | not compactadorExiste ]
                    <> [ "a pasta " <> T.pack p <> " não existe (o campo \"pastaCompartilhada\" precisa apontar \
                         \para a raiz da pasta compartilhada, com as pastas " <> pastaEntradas <> " e "
                         <> pastaResultados <> ")"
                       | (p, False) <- zip subpastas subpastasExistem ]
+      pure $ case (problemas, mFuncao) of
+        ([], Just funcao) -> Right ConfigWorker
+          { cfgOrquestrador = acOrquestrador ac
+          , cfgWorkerId = acWorkerId ac
+          , cfgFuncao = funcao
+          , cfgCompactador = acCompactador ac
+          , cfgPastaCompartilhada = raiz
+          }
+        _ -> Left $ "Configuração em " <> T.pack caminho <> ": " <> T.intercalate "; " problemas <> "."
+
+-- | Confere as seções do tipo do worker e recusa as do outro tipo.
+validarFuncao :: FilePath -> ArquivoConfig -> IO ([Text], Maybe Funcao)
+validarFuncao raiz ac = case acTipo ac of
+  WorkerPA -> case acPa ac of
+    Nothing -> pure (faltando "pa" <> sobrando [("iped", isJust (acIped ac))], Nothing)
+    Just script -> do
+      existe <- doesFileExist (progExecutavel script)
+      problemasIni <- if existe then verificarConfigIni raiz script else pure []
+      let resolucaoInvalida = case acResolucao ac of
+            Just (Resolucao l a) -> l <= 0 || a <= 0
+            Nothing -> False
+          problemas = sobrando [("iped", isJust (acIped ac))]
+                   <> [ "o executável do campo \"pa\" não existe: " <> T.pack (progExecutavel script) | not existe ]
                    <> problemasIni
-                   <> [ "a largura e a altura do campo \"resolucao\" precisam ser maiores que zero"
-                      | resolucaoInvalida ]
+                   <> [ "a largura e a altura do campo \"resolucao\" precisam ser maiores que zero" | resolucaoInvalida ]
                    <> [ "o campo \"escala\" precisa estar entre 100 e 500 (porcentagem)"
-                      | Just e <- [cfgEscala cfg], e < 100 || e > 500 ]
-      pure $ if null problemas
-        then Right cfg
-        else Left $ "Configuração em " <> T.pack caminho <> ": " <> T.intercalate "; " problemas <> "."
+                      | Just e <- [acEscala ac], e < 100 || e > 500 ]
+      pure (problemas, Just (ProcessaPA (ConfigPA script (acResolucao ac) (acEscala ac))))
+  WorkerIPED -> do
+    let doOutroTipo = sobrando [ ("pa", isJust (acPa ac)), ("resolucao", isJust (acResolucao ac))
+                               , ("escala", isJust (acEscala ac)) ]
+    case acIped ac of
+      Nothing -> pure (faltando "iped" <> doOutroTipo, Nothing)
+      Just iped -> do
+        existe <- doesFileExist (progExecutavel iped)
+        pure ( doOutroTipo <> [ "o executável do campo \"iped\" não existe: " <> T.pack (progExecutavel iped) | not existe ]
+             , Just (ProcessaIPED iped) )
+  where
+    tipo = codigoTipoWorker (acTipo ac)
+    faltando campo = [ "o campo \"" <> campo <> "\" é obrigatório num worker do tipo " <> tipo ]
+    sobrando campos = [ "o campo \"" <> campo <> "\" não se aplica a um worker do tipo " <> tipo
+                      | (campo, presente) <- campos, presente ]
 
 -- | Confere que o config.ini do script existe e que o worker conseguirá ajustá-lo
 -- para as demandas (simula o ajuste, sem gravar).
-verificarConfigIni :: ConfigWorker -> IO [Text]
-verificarConfigIni cfg = do
+verificarConfigIni :: FilePath -> Programa -> IO [Text]
+verificarConfigIni raiz script = do
   -- Valores de exemplo, só ASCII: um caminho real com acentos é conferido na
   -- execução da demanda
-  let raiz = cfgPastaCompartilhada cfg
-      exemplo = AjustesScript
+  let exemplo = AjustesScript
         { ajPastaResultado = raiz </> T.unpack pastaResultados </> "SP"
         , ajExtracao = raiz </> T.unpack pastaEntradas </> "demanda" </> arquivoEvidencia
         , ajExaminador = "examinador"
         }
-  let ini = caminhoConfigIni (progExecutavel (cfgPa cfg))
+      ini = caminhoConfigIni (progExecutavel script)
   existe <- doesFileExist ini
   if not existe
     then pure [ "o config.ini do script do Physical Analyzer não existe: " <> T.pack ini ]

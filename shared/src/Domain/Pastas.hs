@@ -31,6 +31,7 @@ module Domain.Pastas
   , caminhoDaEntrada
   , caminhoDoResultado
   , caminhoLocal
+  , caminhoCompartilhadoDe
   , componentesCaminho
   , juntarComponentes
   , relativoAEntradas
@@ -41,7 +42,7 @@ module Domain.Pastas
 import Data.List (isPrefixOf)
 import Data.Text (Text)
 import qualified Data.Text as T
-import System.FilePath (joinPath, (</>))
+import System.FilePath (isRelative, joinPath, makeRelative, splitDirectories, (</>))
 
 import Domain.Types (CaminhoCompartilhado (..), SolicitacaoPericial (..))
 
@@ -132,3 +133,12 @@ sobrepostos a b = contidoEm a b || contidoEm b a
 -- | Caminho no sistema de quem lê, a partir da raiz que ele conhece.
 caminhoLocal :: FilePath -> CaminhoCompartilhado -> FilePath
 caminhoLocal raiz caminho = raiz </> joinPath (map T.unpack (componentesCaminho caminho))
+
+-- | O inverso de 'caminhoLocal': o caminho compartilhado de um arquivo local que
+-- fica dentro da raiz. Nothing se ele está fora dela.
+caminhoCompartilhadoDe :: FilePath -> FilePath -> Maybe CaminhoCompartilhado
+caminhoCompartilhadoDe raiz local
+  | isRelative relativo = Just (juntarComponentes (map T.pack (splitDirectories relativo)))
+  | otherwise = Nothing
+  where
+    relativo = makeRelative raiz local

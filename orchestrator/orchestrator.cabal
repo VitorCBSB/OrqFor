@@ -15,7 +15,7 @@ common comum
 library
     import: comum
     hs-source-dirs: src
-    build-depends: base >= 4 && < 5, shared, aeson, scotty >= 0.20, lucid, text, stm, time, sqlite-simple, directory, filepath, bytestring, containers, websockets, http-types, file-embed
+    build-depends: base >= 4 && < 5, shared, aeson, scotty >= 0.20, lucid, text, stm, time, sqlite-simple, directory, filepath, bytestring, containers, websockets, http-types, file-embed, zip-archive
     exposed-modules:
         AppState
         CadastroWorkers

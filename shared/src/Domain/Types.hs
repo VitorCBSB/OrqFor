@@ -7,8 +7,10 @@
 module Domain.Types where
 
 import Data.Aeson (FromJSON, ToJSON)
+import qualified Data.Aeson as Aeson
 import Data.Int (Int64)
 import Data.Text (Text)
+import qualified Data.Text as T
 import Data.Time (UTCTime)
 import GHC.Generics (Generic)
 
@@ -96,6 +98,28 @@ data EtapaProcessamento
 instance ToJSON EtapaProcessamento
 instance FromJSON EtapaProcessamento
 
+-- | O que um worker processa. Cada worker faz um só tipo de tarefa: os de PA
+-- rodam no Windows (precisam do dongle e de uma sessão gráfica); os de IPED, no
+-- Linux.
+data TipoWorker = WorkerPA | WorkerIPED
+  deriving stock (Show, Eq, Ord, Enum, Bounded, Generic)
+
+-- | Nome do tipo no worker.json, no cadastro (linha de comando) e no protocolo.
+codigoTipoWorker :: TipoWorker -> Text
+codigoTipoWorker WorkerPA = "pa"
+codigoTipoWorker WorkerIPED = "iped"
+
+tipoWorkerDoCodigo :: Text -> Maybe TipoWorker
+tipoWorkerDoCodigo codigo = lookup codigo [ (codigoTipoWorker t, t) | t <- [minBound .. maxBound] ]
+
+instance ToJSON TipoWorker where
+  toJSON = Aeson.toJSON . codigoTipoWorker
+
+instance FromJSON TipoWorker where
+  parseJSON = Aeson.withText "TipoWorker" $ \codigo ->
+    maybe (fail ("tipo de worker desconhecido: \"" <> T.unpack codigo <> "\" (use \"pa\" ou \"iped\")")) pure
+      (tipoWorkerDoCodigo codigo)
+
 -- | Estado operacional da máquina Windows
 data EstadoWorker
   = Livre
@@ -123,6 +147,9 @@ data Demanda = Demanda
   , demandaSP          :: SolicitacaoPericial
   , demandaEntrada     :: CaminhoCompartilhado
     -- ^ Pasta com o EvidenceCollection.ufdx (Demandas/...)
+  , demandaEntradaIped :: Maybe CaminhoCompartilhado
+    -- ^ O que o IPED processa: o UFDR gerado pelo PA. Ausente enquanto a
+    -- demanda não passou pelo PA.
   , demandaConfig      :: ConfigProcessamento
   , demandaUrgente     :: Bool
   , demandaCriadaEm    :: UTCTime

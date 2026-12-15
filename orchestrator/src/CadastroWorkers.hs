@@ -24,10 +24,10 @@ import Database
   , definirAtivoWorkerDB
   , listarWorkersDB
   )
-import Domain.Types (WorkerId (..))
+import Domain.Types (TipoWorker, WorkerId (..), codigoTipoWorker)
 
 data ComandoWorker
-  = Adicionar Text
+  = Adicionar Text TipoWorker
   | Listar
   | Ativar Text
   | Desativar Text
@@ -39,11 +39,11 @@ executarComandoWorker pool comando = case comando of
   Listar -> do
     fuso <- getCurrentTimeZone
     Right . formatarListaWorkers fuso <$> listarWorkersDB pool
-  Adicionar texto -> comId texto $ \wid -> do
-    novo <- adicionarWorkerDB pool wid
+  Adicionar texto tipo -> comId texto $ \wid -> do
+    novo <- adicionarWorkerDB pool wid tipo
     pure $ if novo
-      then Right $ "Worker " <> texto <> " cadastrado e ativo. Use o mesmo id no campo \"workerId\" \
-                   \do worker.json da máquina."
+      then Right $ "Worker " <> texto <> " (" <> codigoTipoWorker tipo <> ") cadastrado e ativo. Use o mesmo id \
+                   \no campo \"workerId\" e o mesmo tipo no campo \"tipo\" do worker.json da máquina."
       else Left $ "Já existe um worker cadastrado com o id " <> texto <> "."
   Ativar texto -> comId texto $ \wid -> do
     existe <- definirAtivoWorkerDB pool wid True
@@ -75,12 +75,13 @@ formatarListaWorkers :: TimeZone -> [WorkerCadastrado] -> Text
 formatarListaWorkers _ [] = "Nenhum worker cadastrado. Use \"worker adicionar ID\" para cadastrar."
 formatarListaWorkers fuso workers = T.intercalate "\n" (map linha (cabecalho : map colunas workers))
   where
-    cabecalho = ("ID", "SITUAÇÃO", "ÚLTIMO CONTATO")
+    cabecalho = ("ID", "TIPO", "SITUAÇÃO", "ÚLTIMO CONTATO")
     colunas w =
       ( unWorkerId (wcId w)
+      , codigoTipoWorker (wcTipo w)
       , if wcAtivo w then "ativo" else "inativo"
       , maybe "nunca" (T.pack . formatTime defaultTimeLocale "%Y-%m-%d %H:%M:%S" . utcToLocalTime fuso)
           (wcUltimoContato w)
       )
-    largura = maximum (map (\(i, _, _) -> T.length i) (cabecalho : map colunas workers))
-    linha (i, s, u) = T.justifyLeft (largura + 2) ' ' i <> T.justifyLeft 10 ' ' s <> u
+    largura = maximum (map (\(i, _, _, _) -> T.length i) (cabecalho : map colunas workers))
+    linha (i, t, s, u) = T.justifyLeft (largura + 2) ' ' i <> T.justifyLeft 6 ' ' t <> T.justifyLeft 10 ' ' s <> u

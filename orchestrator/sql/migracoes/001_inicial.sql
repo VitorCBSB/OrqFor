@@ -14,21 +14,30 @@ CREATE TABLE usuarios (
 
 CREATE TABLE workers (
     id               TEXT PRIMARY KEY,
+    tipo             TEXT NOT NULL CHECK (tipo IN ('pa', 'iped')),
     ip_address       TEXT,
     ativa            INTEGER NOT NULL DEFAULT 1,
     ultimo_heartbeat TEXT
 );
 
+-- Em demandas: worker_id é o worker que está com a demanda agora (vazio quando
+-- ela está numa fila); worker_pa e worker_iped registram quem fez cada etapa.
+-- entrada_iped é o que o IPED processa (o UFDR gerado pelo PA); enquanto estiver
+-- vazio, a demanda ainda não passou pelo PA.
+
 CREATE TABLE demandas (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
     usuario_email      TEXT NOT NULL REFERENCES usuarios(email),
     worker_id          TEXT REFERENCES workers(id),
+    worker_pa          TEXT REFERENCES workers(id),
+    worker_iped        TEXT REFERENCES workers(id),
     estado_id          INTEGER NOT NULL REFERENCES estados_processamento(id),
     config_json        TEXT NOT NULL,
     urgente            INTEGER NOT NULL DEFAULT 0,
     sp_numero          INTEGER NOT NULL,
     sp_ano             INTEGER NOT NULL,
     pasta_entrada      TEXT NOT NULL,
+    entrada_iped       TEXT,
     caminho_saida      TEXT,
     mensagem_erro      TEXT,
     submetida_em       TEXT NOT NULL,
@@ -38,7 +47,7 @@ CREATE TABLE demandas (
 );
 
 INSERT INTO estados_processamento (id, codigo, descricao) VALUES
-    (1, 'NA_FILA',         'Na fila (aguardando máquina)'),
+    (1, 'NA_FILA_PA',      'Na fila do PA (aguardando máquina)'),
     (2, 'INICIALIZANDO',   'Inicializando ambiente'),
     (3, 'EXECUTANDO_PA',   'Executando PA'),
     (4, 'EXECUTANDO_IPED', 'Executando IPED'),
@@ -46,4 +55,5 @@ INSERT INTO estados_processamento (id, codigo, descricao) VALUES
     (6, 'ERRO',            'Falha no processamento'),
     (7, 'CANCELADO',       'Cancelado pelo usuário'),
     (8, 'COMPACTANDO',     'Compactando os resultados'),
-    (9, 'CALCULANDO_HASH', 'Calculando o hash do arquivo compactado');
+    (9, 'CALCULANDO_HASH', 'Calculando o hash do arquivo compactado'),
+    (10, 'NA_FILA_IPED',   'Na fila do IPED (aguardando máquina)');

@@ -11,7 +11,8 @@ import System.FilePath ((</>))
 import System.IO (BufferMode (LineBuffering), hSetBuffering, hSetEncoding, stderr, stdout, utf8)
 
 import Ambiente (atualizarSituacaoSessao, novoAmbiente)
-import ConfigWorker (ConfigWorker (..), Resolucao (..), carregarConfig)
+import ConfigWorker (ConfigPA (..), ConfigWorker (..), Funcao (..), Resolucao (..), carregarConfig, tipoDaFuncao)
+import Domain.Types (codigoTipoWorker)
 import Diretorios (Componente (Worker), Diretorios (..), diretoriosDe)
 import Log (registrar)
 import ProcessosFilhos (encerrarFilhosJuntoComOWorker)
@@ -58,13 +59,17 @@ main = do
       registrar "Configuração" erro
       exitFailure
   registrar "Configuração" $ "Lida de " <> T.pack caminhoConfig
+    <> "; tipo: " <> codigoTipoWorker (tipoDaFuncao (cfgFuncao cfg))
     <> "; pasta compartilhada: " <> T.pack (cfgPastaCompartilhada cfg)
-    <> case cfgResolucao cfg of
-         Just (Resolucao l a) -> "; resolução exigida: " <> T.pack (show l) <> "x" <> T.pack (show a)
-         Nothing -> "; resolução não verificada (campo \"resolucao\" ausente)"
-    <> case cfgEscala cfg of
-         Just e -> "; escala exigida: " <> T.pack (show e) <> "%"
-         Nothing -> "; escala não verificada (campo \"escala\" ausente)"
+    <> case cfgFuncao cfg of
+         ProcessaIPED _ -> ""
+         ProcessaPA configPA ->
+           (case paResolucao configPA of
+              Just (Resolucao l a) -> "; resolução exigida: " <> T.pack (show l) <> "x" <> T.pack (show a)
+              Nothing -> "; resolução não verificada (campo \"resolucao\" ausente)")
+           <> (case paEscala configPA of
+                 Just e -> "; escala exigida: " <> T.pack (show e) <> "%"
+                 Nothing -> "; escala não verificada (campo \"escala\" ausente)")
 
   let dirPendentes = dirDados diretorios </> "resultados-pendentes"
       dirLogs = dirDados diretorios </> "logs-execucao"

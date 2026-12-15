@@ -23,7 +23,7 @@ import GHC.Generics (Generic)
 -- orquestrador e todos os workers: o orquestrador recusa, já no handshake, um
 -- worker de outra versão, com uma mensagem que diz qual dos dois atualizar.
 versaoProtocolo :: Int
-versaoProtocolo = 7
+versaoProtocolo = 8
 
 -- | Lê apenas a versão de uma mensagem de handshake, sem decodificá-la
 -- inteira: assim um worker de outra versão, cujo handshake pode ter outro
@@ -61,6 +61,8 @@ data MsgDoWorker
   = HandshakeWorker
       { hwVersaoProtocolo :: Int  -- ^ 'versaoProtocolo' do worker
       , hwWorkerId    :: WorkerId
+      , hwTipo        :: TipoWorker
+        -- ^ Precisa ser o mesmo do cadastro do worker no orquestrador
       , hwEstadoAtual :: EstadoWorker  -- Crucial para recuperação após queda de rede
       , hwResultadosPendentes :: [DemandaId]
         -- ^ Demandas cujo resultado final ainda não foi confirmado pelo
@@ -73,6 +75,12 @@ data MsgDoWorker
   | AtualizacaoEtapa
       { aeDemandaId :: DemandaId
       , aeNovaEtapa :: EtapaProcessamento
+      }
+  | PAConcluido
+      -- ^ O worker de PA terminou a parte dele: a demanda passa para a fila do
+      -- IPED. Guardado para reenvio como os resultados finais.
+      { pcDemandaId :: DemandaId
+      , pcUfdr      :: CaminhoCompartilhado
       }
   | DemandaConcluida
       { dcDemandaId     :: DemandaId

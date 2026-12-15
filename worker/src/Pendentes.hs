@@ -37,6 +37,7 @@ arquivoPendente :: FilePath -> DemandaId -> FilePath
 arquivoPendente dir (DemandaId did) = dir </> (show did <> ".json")
 
 demandaDoResultado :: MsgDoWorker -> Maybe DemandaId
+demandaDoResultado (PAConcluido did _) = Just did
 demandaDoResultado (DemandaConcluida did _) = Just did
 demandaDoResultado (DemandaFalhou did _) = Just did
 demandaDoResultado (DemandaRecusada did _) = Just did

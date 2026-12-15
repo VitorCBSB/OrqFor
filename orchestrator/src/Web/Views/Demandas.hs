@@ -119,7 +119,11 @@ fragmentoListaDemandas _ (total, demandas) = do
         forM_ (drMensagemErro d) $ \mensagem -> do
           br_ []
           small_ [style_ corErro] (toHtml mensagem)
-      td_ $ toHtml (maybe "-" unWorkerId (drWorkerId d))
+      td_ $ case (drWorkerPA d, drWorkerIPED d) of
+        (Nothing, Nothing) -> "-"
+        (pa, iped) -> do
+          forM_ pa $ \w -> div_ (toHtml ("PA: " <> unWorkerId w))
+          forM_ iped $ \w -> div_ (toHtml ("IPED: " <> unWorkerId w))
       td_ $ toHtml (formatarHoraBrasilia $ drSubmetidaEm d)
       td_ $ if drLogsRecebidos d
         then a_ [ href_ ("/demandas/" <> pack (show (unDemandaId (drId d))) <> "/logs.zip")

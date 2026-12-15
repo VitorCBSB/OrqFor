@@ -29,6 +29,7 @@ module Database
   , concluirDemandaDB
   , registrarFalhaDemandaDB
   , registrarLogsDemandaDB
+  , concluirPADB
   ) where
 
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
@@ -44,7 +45,7 @@ import qualified Data.Text as T
 import Data.Text.Encoding (decodeUtf8, encodeUtf8)
 import Data.Time (UTCTime)
 import Database.SQLite.Simple
-import Database.SQLite.Simple.FromField (FromField)
+import Database.SQLite.Simple.FromField (FromField (..), returnError)
 import Database.SQLite.Simple.FromRow (RowParser)
 import Database.SQLite.Simple.ToField (ToField, toField)
 import Domain.Types
@@ -66,6 +67,16 @@ deriving newtype instance FromField Matricula
 deriving newtype instance ToField CaminhoCompartilhado
 deriving newtype instance FromField CaminhoCompartilhado
 
+-- | Gravado como o nome do tipo ('codigoTipoWorker').
+instance ToField TipoWorker where
+  toField = toField . codigoTipoWorker
+
+instance FromField TipoWorker where
+  fromField campo = do
+    codigo <- fromField campo
+    maybe (returnError ConversionFailed campo ("tipo de worker desconhecido: " <> T.unpack codigo)) pure
+      (tipoWorkerDoCodigo codigo)
+
 type DBPool = MVar Connection
 
 -- | Tipo de leitura para exibir na tabela da interface Web (JOIN de demandas + usuarios + estados)
@@ -82,7 +93,8 @@ data DemandaResumo = DemandaResumo
   , drUrgente       :: Bool
   , drEstadoCodigo  :: Text
   , drEstadoDesc    :: Text
-  , drWorkerId      :: Maybe WorkerId
+  , drWorkerPA      :: Maybe WorkerId
+  , drWorkerIPED    :: Maybe WorkerId
   , drMensagemErro  :: Maybe Text
   , drSubmetidaEm   :: UTCTime
   , drLogsRecebidos :: Bool
@@ -101,7 +113,8 @@ instance FromRow DemandaResumo where
     drEntrada      <- field
     drEstadoCodigo <- field
     drEstadoDesc   <- field
-    drWorkerId     <- field
+    drWorkerPA     <- field
+    drWorkerIPED   <- field
     drMensagemErro <- field
     drSubmetidaEm  <- field
     drLogsRecebidos <- field
@@ -194,7 +207,7 @@ inserirDemandasDB pool usr@Usuario{..} cfg urgente sp entradas agora conflito = 
             \  (usuario_email, estado_id, config_json, urgente, sp_numero, sp_ano, pasta_entrada, submetida_em) \
             \VALUES (?, ?, ?, ?, ?, ?, ?, ?);"
             ( usuarioEmail
-            , EstadoNaFila
+            , EstadoNaFilaPA
             , codificarConfig cfg
             , urgente
             , numero sp
@@ -209,6 +222,7 @@ inserirDemandasDB pool usr@Usuario{..} cfg urgente sp entradas agora conflito = 
             , demandaConfig      = cfg
             , demandaSP          = sp
             , demandaEntrada     = entrada
+            , demandaEntradaIped = Nothing
             , demandaUrgente     = urgente
             , demandaCriadaEm    = agora
             }
@@ -228,7 +242,7 @@ listarDemandasDB pool filtro = withDB pool $ \conn -> do
   linhas <- query conn
     ( "SELECT \
       \  d.id, u.nome, u.matricula, \
-      \  d.config_json, d.urgente, d.sp_numero, d.sp_ano, d.pasta_entrada, e.codigo, e.descricao, d.worker_id, d.mensagem_erro, d.submetida_em, \
+      \  d.config_json, d.urgente, d.sp_numero, d.sp_ano, d.pasta_entrada, e.codigo, e.descricao, d.worker_pa, d.worker_iped, d.mensagem_erro, d.submetida_em, \
       \  d.logs_recebidos_em IS NOT NULL \
       \FROM demandas d \
       \JOIN usuarios u ON u.email = d.usuario_email \
@@ -280,7 +294,7 @@ clausulaFiltro (FiltroDemandas busca situacao somenteUrgentes)
     condSituacao = estadoEm "d.estado_id" <$> case situacao of
       Todas        -> Nothing
       EmAndamento  -> Just estadosNaoConcluidos
-      Enfileiradas -> Just [EstadoNaFila]
+      Enfileiradas -> Just [EstadoNaFilaPA, EstadoNaFilaIPED]
       Concluidas   -> Just [EstadoFinalizado]
       ComErro      -> Just [EstadoErro]
 
@@ -298,34 +312,35 @@ escaparLike = T.concatMap $ \c ->
 -- | Worker cadastrado na tabela @workers@.
 data WorkerCadastrado = WorkerCadastrado
   { wcId            :: WorkerId
+  , wcTipo          :: TipoWorker
   , wcAtivo         :: Bool
     -- ^ Só workers ativos recebem demandas novas
   , wcUltimoContato :: Maybe UTCTime
   } deriving (Show)
 
 instance FromRow WorkerCadastrado where
-  fromRow = WorkerCadastrado <$> field <*> field <*> field
+  fromRow = WorkerCadastrado <$> field <*> field <*> field <*> field
 
--- | Nothing se o worker não está cadastrado; senão, se está ativo.
-buscarCadastroWorkerDB :: DBPool -> WorkerId -> IO (Maybe Bool)
+-- | Nothing se o worker não está cadastrado; senão, se está ativo e o tipo dele.
+buscarCadastroWorkerDB :: DBPool -> WorkerId -> IO (Maybe (Bool, TipoWorker))
 buscarCadastroWorkerDB pool wid = withDB pool $ \conn -> do
-  rows <- query conn "SELECT ativa FROM workers WHERE id = ?;" (Only wid)
+  rows <- query conn "SELECT ativa, tipo FROM workers WHERE id = ?;" (Only wid)
   pure $ case rows of
-    [Only ativo] -> Just ativo
+    [cadastro] -> Just cadastro
     _ -> Nothing
 
 listarWorkersDB :: DBPool -> IO [WorkerCadastrado]
 listarWorkersDB pool = withDB pool $ \conn ->
-  query_ conn "SELECT id, ativa, ultimo_heartbeat FROM workers ORDER BY id;"
+  query_ conn "SELECT id, tipo, ativa, ultimo_heartbeat FROM workers ORDER BY id;"
 
-listarWorkersAtivosDB :: DBPool -> IO (Set WorkerId)
-listarWorkersAtivosDB pool = withDB pool $ \conn ->
-  Set.fromList . map fromOnly <$> query_ conn "SELECT id FROM workers WHERE ativa = 1;"
+listarWorkersAtivosDB :: DBPool -> TipoWorker -> IO (Set WorkerId)
+listarWorkersAtivosDB pool tipo = withDB pool $ \conn ->
+  Set.fromList . map fromOnly <$> query conn "SELECT id FROM workers WHERE ativa = 1 AND tipo = ?;" (Only tipo)
 
 -- | Cadastra um worker já ativo. False se já existia um com o mesmo id.
-adicionarWorkerDB :: DBPool -> WorkerId -> IO Bool
-adicionarWorkerDB pool wid = withDB pool $ \conn -> do
-  execute conn "INSERT OR IGNORE INTO workers (id, ativa) VALUES (?, 1);" (Only wid)
+adicionarWorkerDB :: DBPool -> WorkerId -> TipoWorker -> IO Bool
+adicionarWorkerDB pool wid tipo = withDB pool $ \conn -> do
+  execute conn "INSERT OR IGNORE INTO workers (id, tipo, ativa) VALUES (?, ?, 1);" (wid, tipo)
   (> 0) <$> changes conn
 
 -- | Ativa ou desativa um worker. False se o worker não está cadastrado.
@@ -348,20 +363,21 @@ data ProximaDemanda
     -- ^ O config_json gravado não pôde ser lido (com o erro de decodificação).
     -- A demanda não pode ser processada sem saber o perfil e as opções pedidas.
 
--- | Priorize urgentes na fila (urgente = 1 primeiro, depois ordem de chegada por id)
-buscarProximaDemandaFilaDB :: DBPool -> IO (Maybe ProximaDemanda)
-buscarProximaDemandaFilaDB pool = withDB pool $ \conn -> do
+-- | A próxima demanda da fila informada: urgentes primeiro, depois por ordem de
+-- chegada (id).
+buscarProximaDemandaFilaDB :: DBPool -> EstadoDemanda -> IO (Maybe ProximaDemanda)
+buscarProximaDemandaFilaDB pool fila = withDB pool $ \conn -> do
   rows <- query conn
     "SELECT d.id, u.nome, u.matricula, u.email, d.config_json, d.urgente, d.sp_numero, d.sp_ano, d.submetida_em, \
-    \  d.pasta_entrada \
+    \  d.pasta_entrada, d.entrada_iped \
     \FROM demandas d \
     \JOIN usuarios u ON u.email = d.usuario_email \
     \WHERE d.estado_id = ? \
     \ORDER BY d.urgente DESC, d.id ASC \
     \LIMIT 1;"
-    (Only EstadoNaFila)
+    (Only fila)
   pure $ case rows of
-    [(did, unome, umat, uemail, cfgTxt, urg, spNum, spAno, subEm) :. Only entrada] -> Just $
+    [(did, unome, umat, uemail, cfgTxt, urg, spNum, spAno, subEm) :. (entrada, entradaIped)] -> Just $
       case decodificarConfig cfgTxt of
         Left erro -> ConfigIlegivel did (T.pack erro)
         Right cfg -> ProximaDemanda Demanda
@@ -370,30 +386,56 @@ buscarProximaDemandaFilaDB pool = withDB pool $ \conn -> do
           , demandaConfig      = cfg
           , demandaSP          = SolicitacaoPericial spNum spAno
           , demandaEntrada     = entrada
+          , demandaEntradaIped = entradaIped
           , demandaUrgente     = urg
           , demandaCriadaEm    = subEm
           }
     _ -> Nothing
 
--- | Marca a demanda como alocada (INICIALIZANDO) e registra o worker
-atribuirDemandaWorkerDB :: DBPool -> DemandaId -> WorkerId -> UTCTime -> IO ()
-atribuirDemandaWorkerDB pool did wid agora = withDB pool $ \conn ->
+-- | Marca a demanda como alocada (INICIALIZANDO) e registra o worker, também
+-- como o responsável pela etapa do tipo dele. O início da demanda é o da
+-- primeira etapa.
+atribuirDemandaWorkerDB :: DBPool -> DemandaId -> WorkerId -> TipoWorker -> UTCTime -> IO ()
+atribuirDemandaWorkerDB pool did wid tipo agora = withDB pool $ \conn ->
   execute conn
-    "UPDATE demandas SET worker_id = ?, estado_id = ?, iniciada_em = ? WHERE id = ?;"
-    (wid, EstadoInicializando, agora, did)
+    ( "UPDATE demandas SET worker_id = ?, " <> colunaDaEtapa tipo <> " = ?, estado_id = ?, \
+      \iniciada_em = COALESCE(iniciada_em, ?) WHERE id = ?;" )
+    (wid, wid, EstadoInicializando, agora, did)
+
+-- | Coluna que registra o worker de cada etapa.
+colunaDaEtapa :: TipoWorker -> Query
+colunaDaEtapa WorkerPA = "worker_pa"
+colunaDaEtapa WorkerIPED = "worker_iped"
 
 -- | Desfaz a atribuição de uma demanda que não foi executada (o envio ao worker
--- falhou, ou o worker a recusou), devolvendo-a para NA_FILA. Só age se ela
--- ainda estiver em execução e atribuída a esse worker: assim uma recusa
--- reenviada depois de uma reconexão não tira a demanda de outro worker que já
--- a tenha recebido, nem desfaz um resultado.
+-- falhou, ou o worker a recusou), devolvendo-a para a fila da etapa em que
+-- está: a do PA enquanto não houver entrada para o IPED, a do IPED depois. Só
+-- age se ela ainda estiver em execução e atribuída a esse worker: assim uma
+-- recusa reenviada depois de uma reconexão não tira a demanda de outro worker
+-- que já a tenha recebido, nem desfaz um resultado.
 devolverDemandaParaFilaDB :: DBPool -> DemandaId -> WorkerId -> IO ()
 devolverDemandaParaFilaDB pool did wid = withDB pool $ \conn -> do
   let (condicao, parametrosEstado) = estadoEm "estado_id" estadosEmExecucao
   execute conn
-    ( "UPDATE demandas SET worker_id = NULL, estado_id = ?, iniciada_em = NULL \
+    ( "UPDATE demandas SET worker_id = NULL, \
+      \  estado_id = CASE WHEN entrada_iped IS NULL THEN ? ELSE ? END, \
+      \  worker_pa = CASE WHEN entrada_iped IS NULL THEN NULL ELSE worker_pa END, \
+      \  worker_iped = CASE WHEN entrada_iped IS NULL THEN worker_iped ELSE NULL END, \
+      \  iniciada_em = CASE WHEN entrada_iped IS NULL THEN NULL ELSE iniciada_em END \
       \WHERE id = ? AND worker_id = ? AND " <> condicao <> ";" )
-    ([toField EstadoNaFila, toField did, toField wid] <> parametrosEstado)
+    ([toField EstadoNaFilaPA, toField EstadoNaFilaIPED, toField did, toField wid] <> parametrosEstado)
+
+-- | O PA terminou: grava o UFDR gerado e põe a demanda na fila do IPED. Só age
+-- se a demanda estiver com esse worker, em execução ou marcada como órfã (ERRO):
+-- um resultado que chega atrasado ainda vale. False se foi ignorado.
+concluirPADB :: DBPool -> DemandaId -> WorkerId -> CaminhoCompartilhado -> IO Bool
+concluirPADB pool did wid ufdr = withDB pool $ \conn -> do
+  let (condicao, parametrosEstado) = estadoEm "estado_id" (EstadoErro : estadosEmExecucao)
+  execute conn
+    ( "UPDATE demandas SET entrada_iped = ?, estado_id = ?, worker_id = NULL, mensagem_erro = NULL \
+      \WHERE id = ? AND worker_id = ? AND " <> condicao <> ";" )
+    ([toField ufdr, toField EstadoNaFilaIPED, toField did, toField wid] <> parametrosEstado)
+  (> 0) <$> changes conn
 
 -- | Demanda em execução com o worker atribuído e o último heartbeat desse worker.
 data DemandaEmExecucao = DemandaEmExecucao

@@ -16,7 +16,7 @@ import qualified Network.WebSockets as WS
 import System.Timeout (timeout)
 
 import Ambiente
-import ConfigWorker (ConfigWorker (..))
+import ConfigWorker (ConfigWorker (..), tipoDaFuncao)
 import Configuracao (caminhoWebSocket, intervaloHeartbeatSegundos, portaOrquestrador)
 import Domain.Protocol
 import Domain.Types
@@ -57,7 +57,8 @@ sessao :: Ambiente -> WS.Connection -> IO Bool
 sessao amb conn = do
   estadoAtual <- estadoParaInformar amb
   pendentes <- listarPendentes (ambDirPendentes amb)
-  WS.sendTextData conn (Aeson.encode (HandshakeWorker versaoProtocolo (ambWorkerId amb) estadoAtual (map fst pendentes)))
+  let tipo = tipoDaFuncao (cfgFuncao (ambConfig amb))
+  WS.sendTextData conn (Aeson.encode (HandshakeWorker versaoProtocolo (ambWorkerId amb) tipo estadoAtual (map fst pendentes)))
   mResposta <- timeout 10000000 (WS.receiveData conn :: IO BL.ByteString)
   case mResposta >>= Aeson.decode of
     Just HandshakeAceito -> do

@@ -11,16 +11,15 @@ import qualified Data.Text as T
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 
-import Ambiente (Ambiente (..))
-import ConfigWorker (ConfigWorker (..))
+import ConfigWorker (Programa)
 import Domain.Pastas (subpastaProcessadosIPED)
 import Domain.Types
 import Etapas.Contexto
 import Etapas.Programa
 import HashArquivo (gravarHashRegistrado)
 
-executarIPED :: Contexto -> FilePath -> Passo ()
-executarIPED ctx ufdr = do
+executarIPED :: Contexto -> Programa -> FilePath -> Passo ()
+executarIPED ctx iped ufdr = do
   etapa ctx ExecutandoIPED
   rodar ctx "IPED" iped pasta
     (["-d", ufdr, "-o", saida, "--portable"]
@@ -28,7 +27,6 @@ executarIPED ctx ufdr = do
     opcoesPadrao >>? \() ->
     comoFalha (gravarHashListaIped ctx saida)
   where
-    iped = cfgIped (ambConfig (ctxAmbiente ctx))
     pasta = ctxPasta ctx
     saida = pasta </> subpastaProcessadosIPED
 

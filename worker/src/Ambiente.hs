@@ -24,7 +24,7 @@ import Data.Time
   , getTimeZone, utcToLocalTime )
 import qualified Network.WebSockets as WS
 
-import ConfigWorker (ConfigWorker (..), Resolucao (..))
+import ConfigWorker (ConfigPA (..), ConfigWorker (..), Funcao (..), Resolucao (..))
 import qualified Data.ByteString.Lazy as BL
 import Domain.Protocol (MsgDoWorker, codificarLogsDemanda)
 import Domain.Types (DemandaId, EstadoWorker (..), WorkerId)
@@ -84,14 +84,10 @@ ambWorkerId = cfgWorkerId . ambConfig
 comTravaDeEstado :: Ambiente -> IO a -> IO a
 comTravaDeEstado amb acao = withMVar (ambTravaEstado amb) (const acao)
 
--- | Verifica a sessão gráfica e registra no log quando a situação muda.
+-- | Verifica a sessão gráfica (só nos workers de PA) e registra no log quando a
+-- situação muda.
 atualizarSituacaoSessao :: Ambiente -> IO SituacaoSessao
 atualizarSituacaoSessao amb = do
-  let cfg = ambConfig amb
-      requisitos = RequisitosTela
-        { reqResolucao = (\r -> (largura r, altura r)) <$> cfgResolucao cfg
-        , reqEscala = cfgEscala cfg
-        }
   agora <- getCurrentTime
   pausa <- readIORef (ambPausa amb)
   atual <- case pausa of
@@ -100,7 +96,13 @@ atualizarSituacaoSessao amb = do
       pure $ SessaoInutilizavel $
         motivo <> "; nova tentativa a partir das "
           <> T.pack (formatTime defaultTimeLocale "%H:%M:%S" (utcToLocalTime fuso ate))
-    _ -> verificarSessaoGrafica requisitos
+    _ -> case cfgFuncao (ambConfig amb) of
+      -- O IPED roda sem interface gráfica
+      ProcessaIPED _ -> pure SessaoUtilizavel
+      ProcessaPA configPA -> verificarSessaoGrafica RequisitosTela
+        { reqResolucao = (\r -> (largura r, altura r)) <$> paResolucao configPA
+        , reqEscala = paEscala configPA
+        }
   anterior <- atomicModifyIORef' (ambUltimaSessao amb) (\a -> (Just atual, a))
   if anterior == Just atual
     then pure ()

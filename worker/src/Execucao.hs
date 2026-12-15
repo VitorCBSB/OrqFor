@@ -1,13 +1,21 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Execução de uma demanda: processamento pelo Physical Analyzer (script
--- AutoHotkey), processamento pelo IPED do UFDR gerado, compactação dos
--- resultados e envio do resultado ao orquestrador. Cada etapa fica num módulo
--- de "Etapas"; aqui ficam a sequência delas e o que acontece ao fim.
+-- | Execução da parte de uma demanda que cabe a este worker, conforme o tipo
+-- dele (ver "ConfigWorker"):
+--
+-- * PA: processa a extração pelo Physical Analyzer (script AutoHotkey) e
+--   informa onde ficou o UFDR ('PAConcluido'); a demanda passa para a fila do
+--   IPED.
+-- * IPED: processa o UFDR pelo IPED, compacta os resultados e informa o fim da
+--   demanda ('DemandaConcluida').
+--
+-- Cada etapa fica num módulo de "Etapas"; aqui ficam a sequência delas e o que
+-- acontece ao fim.
 --
 -- Tudo é feito na pasta compartilhada (ver "Domain.Pastas"): a extração é lida
 -- de Demandas\<caminho informado> e os resultados vão para
--- Processados\SP_<ano>_<número>\<o mesmo caminho>, uma pasta que precisa estar vazia.
+-- Processados\SP_<ano>_<número>\<o mesmo caminho>, uma pasta que precisa estar
+-- vazia quando o PA começa.
 --
 -- A saída padrão e a de erro dos programas vão para o log da demanda, em
 -- 'ambDirLogs' (ver "Etapas.Programa").
@@ -17,17 +25,18 @@ module Execucao
 
 import Control.Concurrent.STM (atomically, writeTVar)
 import qualified Control.Exception as EX
+import Control.Monad (forM_, when)
 import Data.Text (Text)
 import qualified Data.Text as T
-import Control.Monad (forM_, when)
 import Data.Time (getCurrentTime)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeDirectory)
 import System.FilePath ((</>))
 
 import Ambiente
 import ArquivosDemanda (arquivoLogDemanda)
-import ConfigWorker (ConfigWorker (..))
-import Domain.Pastas (arquivoEvidencia, caminhoDoResultado, caminhoLocal)
+import ConfigWorker (ConfigPA (..), ConfigWorker (..), Funcao (..), Programa, tipoDaFuncao)
+import Domain.Pastas
+  ( arquivoEvidencia, caminhoCompartilhadoDe, caminhoDoResultado, caminhoLocal, subpastaProcessadosIPED )
 import Domain.Protocol
 import Domain.Types
 import Etapas.Compactacao (compactarResultados)
@@ -45,6 +54,7 @@ executarDemanda amb demanda = do
   let did = demandaId demanda
       cfg = ambConfig amb
       raiz = cfgPastaCompartilhada cfg
+      tipo = tipoDaFuncao (cfgFuncao cfg)
       resultado = caminhoDoResultado (demandaSP demanda) (demandaEntrada demanda)
       ctx = Contexto
         { ctxAmbiente = amb
@@ -53,7 +63,6 @@ executarDemanda amb demanda = do
         , ctxArquivoLog = arquivoLogDemanda (ambDirLogs amb) did
         }
       pasta = ctxPasta ctx
-      evidencia = caminhoLocal raiz (demandaEntrada demanda) </> arquivoEvidencia
 
       -- Grava em disco antes de enviar, para o resultado sobreviver a uma queda
       -- de conexão (ver módulo 'Pendentes').
@@ -76,23 +85,19 @@ executarDemanda amb demanda = do
   -- O 'finally' garante a volta a Livre em qualquer saída, inclusive exceções
   -- assíncronas (ex.: killThread), para o worker nunca ficar preso em Ocupada.
   (`EX.finally` atomically (writeTVar (ambEstado amb) Livre)) $ do
-    anotar ctx ("entrada " <> T.pack evidencia <> ", resultados em " <> T.pack pasta
+    anotar ctx ("etapa de " <> codigoTipoWorker tipo <> "; resultados em " <> T.pack pasta
                 <> ", log em " <> T.pack (ctxArquivoLog ctx))
 
     -- Exceções (ex.: config.ini bloqueado, executável removido depois da
     -- inicialização) são capturadas e viram falha.
-    desfecho <- tentar $
-      -- Antes de criar qualquer coisa, para não deixar uma pasta de resultado
-      -- vazia por causa de um caminho errado
-      comoFalha (verificarEntrada evidencia) >>? \() ->
-      comoFalha (prepararPasta pasta) >>? \() ->
-      executarPA ctx evidencia >>? \ufdr ->
-      executarIPED ctx ufdr >>? \() ->
-      compactarResultados ctx
+    desfecho <- tentar $ case cfgFuncao cfg of
+      ProcessaPA configPA -> etapaPA ctx raiz configPA
+      ProcessaIPED iped -> etapaIPED ctx raiz iped resultado
 
-    -- Antes do resultado final: depois dele o orquestrador já pode enviar outra
+    -- Antes do resultado: depois dele o orquestrador já pode enviar outra
     -- demanda a este worker. Um problema aqui não afeta o resultado.
-    pacote <- tentar (montarPacoteLogs (cfgCompactador cfg) (ambDirLogs amb) (ambDirPendentes amb) did inicio (ctxArquivoLog ctx))
+    pacote <- tentar (montarPacoteLogs (cfgCompactador cfg) tipo (ambDirLogs amb) (ambDirPendentes amb)
+                        did inicio (ctxArquivoLog ctx))
     arquivoPacote <- case pacote of
       Right (Right arquivo) -> Just arquivo <$ anotar ctx ("logs reunidos em " <> T.pack arquivo)
       Right (Left e) -> Nothing <$ anotar ctx ("os logs não puderam ser reunidos: " <> e)
@@ -102,21 +107,50 @@ executarDemanda amb demanda = do
       Left e -> falhar ("Erro inesperado na execução: " <> T.pack (show e))
       Right (Left (Falha motivo)) -> falhar motivo
       Right (Left (Recusa motivo)) -> recusar motivo
-      Right (Right ()) -> do
-        anotar ctx "processamento concluído."
-        -- Relativo à raiz da pasta compartilhada: o orquestrador o resolve com a raiz dele
-        reportar (DemandaConcluida did resultado)
+      Right (Right msg) -> do
+        anotar ctx $ case msg of
+          PAConcluido {} -> "PA concluído; a demanda segue para a fila do IPED."
+          _ -> "processamento concluído."
+        reportar msg
 
     mapM_ (enviarLogsSePossivel amb did) arquivoPacote
 
--- | A extração a processar precisa existir. O orquestrador já confere isso no
--- envio, mas a pasta pode ter mudado até a demanda começar.
+-- | Etapa do PA: processa a extração e devolve a mensagem com o UFDR gerado,
+-- como caminho da pasta compartilhada.
+etapaPA :: Contexto -> FilePath -> ConfigPA -> Passo MsgDoWorker
+etapaPA ctx raiz configPA =
+  -- Antes de criar qualquer coisa, para não deixar uma pasta de resultados
+  -- vazia por causa de um caminho errado
+  comoFalha (verificarEntrada evidencia) >>? \() ->
+  comoFalha (prepararPasta (ctxPasta ctx)) >>? \() ->
+  executarPA ctx (paScript configPA) evidencia >>? \ufdr ->
+  pure $ case caminhoCompartilhadoDe raiz ufdr of
+    Just relativo -> Right (PAConcluido (ctxDemandaId ctx) relativo)
+    Nothing -> Left (Falha ("O UFDR foi gerado fora da pasta compartilhada: " <> T.pack ufdr <> "."))
+  where
+    evidencia = caminhoLocal raiz (demandaEntrada (ctxDemanda ctx)) </> arquivoEvidencia
+
+-- | Etapa do IPED: processa o que o PA gerou, compacta os resultados e devolve
+-- a mensagem de fim da demanda.
+etapaIPED :: Contexto -> FilePath -> Programa -> CaminhoCompartilhado -> Passo MsgDoWorker
+etapaIPED ctx raiz iped resultado = case demandaEntradaIped (ctxDemanda ctx) of
+  Nothing -> pure (Left (Falha "A demanda chegou ao IPED sem o UFDR gerado pelo PA."))
+  Just entrada -> do
+    let ufdr = caminhoLocal raiz entrada
+    comoFalha (verificarEntrada ufdr) >>? \() ->
+      comoFalha (verificarSaidaIped (ctxPasta ctx)) >>? \() ->
+      executarIPED ctx iped ufdr >>? \() ->
+      compactarResultados ctx >>? \() ->
+      pure (Right (DemandaConcluida (ctxDemandaId ctx) resultado))
+
+-- | O arquivo a processar precisa existir. O orquestrador confere a extração no
+-- envio do formulário, mas a pasta pode ter mudado até a etapa começar.
 verificarEntrada :: FilePath -> IO (Either Text ())
-verificarEntrada evidencia = do
-  existe <- doesFileExist evidencia
+verificarEntrada arquivo = do
+  existe <- doesFileExist arquivo
   pure $ if existe
     then Right ()
-    else Left ("A extração a processar não existe: " <> T.pack evidencia <> ".")
+    else Left ("O arquivo a processar não existe: " <> T.pack arquivo <> ".")
 
 -- | Cria a pasta de resultados. Uma pasta que já tenha conteúdo não é usada,
 -- para nunca gravar por cima de um processamento anterior.
@@ -127,6 +161,17 @@ prepararPasta pasta = do
   pure $ if null conteudo
     then Right ()
     else Left ("A pasta de resultados já existe e não está vazia: " <> T.pack pasta
+               <> ". Ela não é usada, para não misturar resultados de processamentos diferentes.")
+
+-- | A saída do IPED não pode ter conteúdo de um processamento anterior.
+verificarSaidaIped :: FilePath -> IO (Either Text ())
+verificarSaidaIped pasta = do
+  let saida = pasta </> subpastaProcessadosIPED
+  existe <- doesDirectoryExist saida
+  conteudo <- if existe then listDirectory saida else pure []
+  pure $ if null conteudo
+    then Right ()
+    else Left ("A pasta de saída do IPED já existe e não está vazia: " <> T.pack saida
                <> ". Ela não é usada, para não misturar resultados de processamentos diferentes.")
 
 -- | Remove a pasta de resultados se ela só tiver pastas vazias (ex.: a do

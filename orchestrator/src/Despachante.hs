@@ -8,7 +8,7 @@ module Despachante
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM (atomically)
 import qualified Control.Exception as EX
-import Control.Monad (forever)
+import Control.Monad (forM_, forever)
 import qualified Data.Aeson as Aeson
 import qualified Data.Text as T
 import Data.Time (getCurrentTime)
@@ -25,24 +25,28 @@ import Database
   )
 import Domain.Protocol (MsgParaWorker (IniciarDemanda))
 import Domain.Types
+import EstadoDemanda (filaDoTipo)
 import Log (exibirDemanda, registrar)
 import Util (tentar)
 
--- | Procura demandas NA_FILA e envia para o primeiro worker livre, conectado e ativo.
--- Uma falha em qualquer iteração é registrada e o laço continua.
+-- | A cada iteração, procura em cada fila (a do PA e a do IPED) uma demanda e a
+-- envia para o primeiro worker livre, conectado e ativo do tipo correspondente.
+-- Uma falha numa fila é registrada e não impede o despacho da outra.
 loopDespachante :: AppState -> IO ()
 loopDespachante state = forever $ do
   threadDelay 3000000 -- 3 segundos
-  resultado <- tentar (despacharProxima state)
-  case resultado of
-    Left e -> registrar "Despachante" $ "Erro na iteração (laço continua): " <> T.pack (show e)
-    Right () -> pure ()
+  forM_ [minBound .. maxBound] $ \tipo -> do
+    resultado <- tentar (despacharProxima state tipo)
+    case resultado of
+      Left e -> registrar "Despachante" $ "Erro na fila de " <> codigoTipoWorker tipo
+                  <> " (laço continua): " <> T.pack (show e)
+      Right () -> pure ()
 
 -- | Uma iteração do despachante: reserva um worker, atribui a demanda no banco
 -- e a envia. Se algo falhar no meio, desfaz o que já foi feito.
-despacharProxima :: AppState -> IO ()
-despacharProxima state = do
-  mProxima <- buscarProximaDemandaFilaDB (stDb state)
+despacharProxima :: AppState -> TipoWorker -> IO ()
+despacharProxima state tipo = do
+  mProxima <- buscarProximaDemandaFilaDB (stDb state) (filaDoTipo tipo)
   case mProxima of
     Nothing -> pure ()
     -- Sem a configuração não se sabe o perfil nem as opções pedidas. A demanda
@@ -58,7 +62,7 @@ despacharProxima state = do
       let did = demandaId demanda
       -- Lido a cada despacho, para que ativar ou desativar um worker pela linha
       -- de comando valha sem reiniciar o orquestrador
-      ativos <- listarWorkersAtivosDB (stDb state)
+      ativos <- listarWorkersAtivosDB (stDb state) tipo
       -- Reserva o worker no STM para evitar envio duplo
       mWorkerLivre <- atomically $ reservarWorkerLivreSTM state ativos did
       case mWorkerLivre of
@@ -67,7 +71,7 @@ despacharProxima state = do
           agora <- getCurrentTime
           -- Passo 1: atribuição no banco. Se falhar, nada foi enviado e o worker
           -- continua utilizável: libera a reserva e propaga o erro.
-          atribuido <- tentar (atribuirDemandaWorkerDB (stDb state) did wid agora)
+          atribuido <- tentar (atribuirDemandaWorkerDB (stDb state) did wid tipo agora)
           case atribuido of
             Left e -> do
               atomically $ cancelarDespachoSTM state wid

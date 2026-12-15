@@ -13,9 +13,8 @@ import qualified Data.Text as T
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
 import System.FilePath (takeDirectory, takeExtension, (</>))
 
-import Ambiente (Ambiente (..))
 import ConfigIni (gravarIni, lerIni)
-import ConfigWorker (ConfigWorker (..), Programa (..))
+import ConfigWorker (Programa (..))
 import Domain.Pastas (subpastaProcessadosPA)
 import Domain.Types (Demanda (..), EtapaProcessamento (ExecutandoPA), Usuario (..))
 import Etapas.Contexto
@@ -24,8 +23,8 @@ import ScriptPA
 
 -- | Processa a extração informada (o EvidenceCollection.ufdx) e devolve o
 -- caminho do UFDR gerado.
-executarPA :: Contexto -> FilePath -> Passo FilePath
-executarPA ctx evidencia =
+executarPA :: Contexto -> Programa -> FilePath -> Passo FilePath
+executarPA ctx pa evidencia =
   comoFalha (configurarScriptPA pa ajustes) >>? \nomeUfdr -> do
     anotar ctx ("config.ini ajustado: SaveTo = " <> T.pack pasta <> ", ReportSubDir = " <> T.pack subpastaProcessadosPA
                 <> ", File1 = " <> T.pack evidencia <> ", ExaminerName = " <> ajExaminador ajustes)
@@ -36,7 +35,6 @@ executarPA ctx evidencia =
         anotar ctx ("UFDR gerado: " <> T.pack ufdr)
         pure (Right ufdr)
   where
-    pa = cfgPa (ambConfig (ctxAmbiente ctx))
     pasta = ctxPasta ctx
     ajustes = AjustesScript
       { ajPastaResultado = pasta
