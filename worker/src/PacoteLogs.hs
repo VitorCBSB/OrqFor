@@ -23,7 +23,7 @@ import Control.Monad (filterM, forM)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (toLower)
-import Data.List (isPrefixOf, isSuffixOf, maximumBy)
+import Data.List (isPrefixOf, isSuffixOf, maximumBy, nub)
 import Data.Ord (comparing)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -35,10 +35,12 @@ import System.Directory
   ( doesDirectoryExist, doesFileExist, getModificationTime, getTemporaryDirectory
   , listDirectory, renameFile )
 import System.Environment (lookupEnv)
-import System.FilePath (takeExtension, takeFileName, (</>))
+import System.FilePath (takeDirectory, takeExtension, takeFileName, (</>))
+import System.Info (os)
 
 import ArquivosDemanda (ehCapturaDaDemanda, nomeLeiaMe)
-import Domain.Types (DemandaId (..), TipoWorker (..))
+import ConfigWorker (ConfigIPED (..), Funcao (..), Programa (..))
+import Domain.Types (DemandaId (..))
 import Pendentes (arquivoLogsPendentes)
 import Util (tentar)
 
@@ -47,20 +49,21 @@ import Util (tentar)
 -- possível; um arquivo que não puder ser lido (ex.: ainda aberto com bloqueio
 -- por outro programa) fica de fora, com o motivo no LEIA-ME.
 montarPacoteLogs
-  :: TipoWorker  -- ^ a etapa feita por este worker: define quais logs entram
+  :: Funcao      -- ^ a etapa feita por este worker: define quais logs entram
   -> FilePath    -- ^ pasta dos logs das demandas
   -> FilePath    -- ^ pasta de pendentes
   -> DemandaId
   -> UTCTime     -- ^ início da demanda
   -> FilePath    -- ^ log da demanda
   -> IO (Either Text FilePath)
-montarPacoteLogs tipo dirLogs dirPendentes did inicio arquivoLog = do
+montarPacoteLogs funcao dirLogs dirPendentes did inicio arquivoLog = do
   existeLog <- doesFileExist arquivoLog
   -- As capturas de tela e o log do Physical Analyzer só existem no worker de PA;
   -- o log do IPED, só no de IPED
-  (capturas, logEtapa) <- case tipo of
-    WorkerPA -> (,) <$> capturasDaDemanda dirLogs did <*> (Just . ("Physical Analyzer",) <$> localizarLogPA inicio)
-    WorkerIPED -> (,) [] . Just . ("IPED",) <$> localizarLogIped arquivoLog inicio
+  (capturas, logEtapa) <- case funcao of
+    ProcessaPA _ -> (,) <$> capturasDaDemanda dirLogs did <*> (Just . ("Physical Analyzer",) <$> localizarLogPA inicio)
+    ProcessaIPED configIPED ->
+      (,) [] . Just . ("IPED",) <$> localizarLogIped (ipedPrograma configIPED) arquivoLog inicio
   let encontrados = [ arquivoLog | existeLog ] <> capturas <> [ a | Just (_, Right a) <- [logEtapa] ]
   lidos <- forM encontrados $ \arquivo -> (arquivo,) <$> tentar (lerEntrada arquivo)
   agora <- getPOSIXTime
@@ -116,10 +119,10 @@ localizarLogPA inicio = do
             <$> maisRecenteDesde inicio candidatos
 
 -- | O arquivo que o IPED indica ao terminar ("Check the log at <caminho>"), ou,
--- se ele não o indicou (ex.: falhou antes), o IPED-*.log mais recente da pasta
--- temporária, onde o IPED grava os logs.
-localizarLogIped :: FilePath -> UTCTime -> IO (Either Text FilePath)
-localizarLogIped arquivoLog inicio = do
+-- se ele não o indicou (ex.: falhou antes), o IPED*.log mais recente das
+-- pastas onde o IPED grava o log (ver 'pastasLogIped').
+localizarLogIped :: Programa -> FilePath -> UTCTime -> IO (Either Text FilePath)
+localizarLogIped iped arquivoLog inicio = do
   conteudo <- tentar (BS.readFile arquivoLog)
   indicado <- case either (const Nothing) (caminhoDoLogIped . TE.decodeUtf8With lenientDecode) conteudo of
     Just caminho -> do
@@ -130,12 +133,28 @@ localizarLogIped arquivoLog inicio = do
     Just caminho -> pure (Right caminho)
     Nothing -> do
       temp <- getTemporaryDirectory
-      nomes <- listDirectory temp
-      let candidatos = [ temp </> n | n <- nomes, "IPED-" `isPrefixOf` n, ".log" `isSuffixOf` map toLower n ]
-      maybe (Left ("o IPED não indicou o log e nenhum IPED-*.log em " <> T.pack temp
+      let pastas = nub (pastasLogIped iped <> [temp] <> [ "/tmp" | os /= "mingw32" ])
+      candidatos <- concat <$> forM pastas (\p -> do
+        existe <- doesDirectoryExist p
+        if not existe
+          then pure []
+          else (\nomes -> [ p </> n | n <- nomes, "IPED" `isPrefixOf` n, ".log" `isSuffixOf` map toLower n ])
+                 <$> listDirectory p)
+      maybe (Left ("o IPED não indicou o log e nenhum IPED*.log em " <> T.intercalate ", " (map T.pack pastas)
                    <> " foi modificado depois do início da demanda"))
             Right
         <$> maisRecenteDesde inicio candidatos
+
+-- | Pastas onde o IPED grava o log quando não o indica: a pasta log da
+-- instalação, ao lado do iped.jar (quando o programa é o java, com "-jar" e o
+-- iped.jar nos argumentos) ou do executável (ex.: iped.sh); ou, se não puder
+-- gravar nela, a pasta temporária do Java, acrescentada por 'localizarLogIped'
+-- (/tmp no Linux, mesmo com TMPDIR definido; %TEMP% no Windows).
+pastasLogIped :: Programa -> [FilePath]
+pastasLogIped iped =
+  [ takeDirectory a </> "log"
+  | a <- progArgumentos iped, ".jar" `isSuffixOf` map toLower a ]
+  <> [ takeDirectory (progExecutavel iped) </> "log" ]
 
 -- | Caminho da última linha "Check the log at <caminho>" da saída do IPED.
 caminhoDoLogIped :: Text -> Maybe FilePath

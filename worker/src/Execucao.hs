@@ -96,7 +96,7 @@ executarDemanda amb demanda = do
 
     -- Antes do resultado: depois dele o orquestrador já pode enviar outra
     -- demanda a este worker. Um problema aqui não afeta o resultado.
-    pacote <- tentar (montarPacoteLogs tipo (ambDirLogs amb) (ambDirPendentes amb) did inicio (ctxArquivoLog ctx))
+    pacote <- tentar (montarPacoteLogs (cfgFuncao cfg) (ambDirLogs amb) (ambDirPendentes amb) did inicio (ctxArquivoLog ctx))
     arquivoPacote <- case pacote of
       Right (Right arquivo) -> Just arquivo <$ anotar ctx ("logs reunidos em " <> T.pack arquivo)
       Right (Left e) -> Nothing <$ anotar ctx ("os logs não puderam ser reunidos: " <> e)

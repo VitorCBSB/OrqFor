@@ -13,6 +13,9 @@ module ProcessosFilhos
   ) where
 
 import Data.Text (Text)
+#if !defined(mingw32_HOST_OS)
+import System.Environment (lookupEnv)
+#endif
 #if defined(mingw32_HOST_OS)
 import qualified Data.Text as T
 import Data.Word (Word32)
@@ -75,8 +78,16 @@ encerrarFilhosJuntoComOWorker = do
 
 #else
 
--- | Fora do Windows não há o que fazer; existe só para o projeto compilar em
--- qualquer sistema.
-encerrarFilhosJuntoComOWorker = pure (Right ())
+-- | Fora do Windows, quem garante isso é o systemd: quando o serviço termina
+-- (o worker terminou, de qualquer forma, ou o serviço foi parado), ele encerra
+-- todos os processos do cgroup do serviço (KillMode=control-group, o padrão),
+-- inclusive os que o IPED inicia. Rodando fora de um serviço (ex.: num
+-- terminal), não há essa proteção. O systemd define INVOCATION_ID nos
+-- processos dos serviços.
+encerrarFilhosJuntoComOWorker = do
+  servico <- lookupEnv "INVOCATION_ID"
+  pure $ case servico of
+    Just (_ : _) -> Right ()
+    _ -> Left "o worker não está rodando como serviço do systemd, que encerra os programas junto com ele"
 
 #endif

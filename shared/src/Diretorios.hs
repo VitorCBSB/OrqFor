@@ -3,7 +3,7 @@
 -- | Onde cada componente guarda a configuração e os dados, seguindo o padrão
 -- de cada sistema operacional.
 --
--- Linux (orquestrador), em ordem de prioridade:
+-- Linux (orquestrador e worker de IPED), em ordem de prioridade:
 --
 -- * rodando como serviço do systemd com @ConfigurationDirectory=@ e
 --   @StateDirectory=@ na unidade: os diretórios que o systemd informa nas
@@ -13,7 +13,10 @@
 --   e @$XDG_DATA_HOME\/orquestrador-forense@ (normalmente @~\/.config\/...@ e
 --   @~\/.local\/share\/...@).
 --
--- Windows (worker): @%LOCALAPPDATA%\\OrquestradorForense\\<componente>@ para as
+-- O worker usa o nome @orquestrador-forense-worker@ no lugar de
+-- @orquestrador-forense@, para os dois poderem rodar na mesma máquina.
+--
+-- Windows (worker de PA): @%LOCALAPPDATA%\\OrquestradorForense\\<componente>@ para as
 -- duas coisas. É a pasta local, e não a que acompanha o usuário entre máquinas
 -- (%APPDATA%): a configuração e os logs são próprios de cada máquina.
 module Diretorios
@@ -55,12 +58,14 @@ diretoriosDe componente = do
 
 #else
 
-diretoriosDe _ = do
+diretoriosDe componente = do
   configuracao <- doSystemdOu "CONFIGURATION_DIRECTORY" (getXdgDirectory XdgConfig nomeApp)
   dados <- doSystemdOu "STATE_DIRECTORY" (getXdgDirectory XdgData nomeApp)
   pure (Diretorios configuracao dados)
   where
-    nomeApp = "orquestrador-forense"
+    nomeApp = case componente of
+      Orquestrador -> "orquestrador-forense"
+      Worker -> "orquestrador-forense-worker"
     -- O systemd pode informar vários diretórios separados por ":"; vale o primeiro
     doSystemdOu variavel padrao = do
       valor <- lookupEnv variavel

@@ -1,0 +1,41 @@
+# Serviço do systemd do worker de IPED (Linux).
+#
+# Instalação (como root):
+#   cp orquestrador-forense-worker.service /etc/systemd/system/
+#   mkdir -p /etc/orquestrador-forense-worker
+#   cp worker.json /etc/orquestrador-forense-worker/     (a partir de worker-iped.exemplo.json)
+#   systemctl daemon-reload
+#   systemctl enable --now orquestrador-forense-worker
+#
+# Acompanhar: journalctl -u orquestrador-forense-worker -f
+#
+# Ajuste User/Group (o usuário precisa ler e gravar na pasta compartilhada e
+# executar o IPED e o 7-Zip), ExecStart e RequiresMountsFor (a pasta
+# "pastaCompartilhada" do worker.json).
+
+[Unit]
+Description=Orquestrador Forense - worker de IPED
+Wants=network-online.target
+After=network-online.target remote-fs.target
+RequiresMountsFor=/mnt/shared
+
+[Service]
+Type=simple
+User=iped
+Group=iped
+ExecStart=/usr/local/bin/worker
+# worker.json em /etc/orquestrador-forense-worker; resultados pendentes e logs
+# das demandas em /var/lib/orquestrador-forense-worker (ver Diretorios.hs)
+ConfigurationDirectory=orquestrador-forense-worker
+StateDirectory=orquestrador-forense-worker
+# Caminhos e logs com acentos
+Environment=LANG=C.UTF-8
+# Quando o worker termina (de qualquer forma) ou o serviço é parado, o systemd
+# encerra o IPED e o 7-Zip que estiverem rodando. É o padrão; fica explícito
+# porque o worker depende disso (ver ProcessosFilhos.hs).
+KillMode=control-group
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

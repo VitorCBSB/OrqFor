@@ -34,7 +34,7 @@ main = do
     Left motivo -> "AVISO: os programas executados pelo worker podem continuar rodando se ele for \
                    \encerrado à força (" <> motivo <> ")."
 
-  -- Configuração e dados em %LOCALAPPDATA%\OrquestradorForense\Worker (ver "Diretorios")
+  -- Configuração e dados no diretório padrão de cada sistema (ver "Diretorios")
   diretorios <- diretoriosDe Worker
   let configPadrao = dirConfiguracao diretorios </> "worker.json"
   args <- getArgs
@@ -43,13 +43,14 @@ main = do
       existe <- doesFileExist configPadrao
       unless existe $ do
         registrar "Configuração" $ "Arquivo de configuração não encontrado: " <> T.pack configPadrao
-          <> ". Crie-o a partir de worker.exemplo.json (ou indique outro caminho como argumento do worker.exe)."
+          <> ". Crie-o a partir de worker.exemplo.json (PA) ou worker-iped.exemplo.json (IPED), \
+          \ou indique outro caminho como argumento do worker."
         exitFailure
       pure configPadrao
     [c] -> pure c
     _ -> do
-      putStrLn "Uso: worker.exe [ARQUIVO_DE_CONFIGURACAO]"
-      putStrLn $ "Sem argumento, lê " <> configPadrao <> " (ver worker.exemplo.json)."
+      putStrLn "Uso: worker [ARQUIVO_DE_CONFIGURACAO]"
+      putStrLn $ "Sem argumento, lê " <> configPadrao <> " (ver worker.exemplo.json e worker-iped.exemplo.json)."
       exitFailure
 
   resultado <- carregarConfig caminhoConfig
