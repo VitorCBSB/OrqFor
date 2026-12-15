@@ -14,6 +14,7 @@ module ConfigWorker
   ( ConfigWorker (..)
   , Funcao (..)
   , ConfigPA (..)
+  , ConfigIPED (..)
   , Programa (..)
   , Resolucao (..)
   , tipoDaFuncao
@@ -42,7 +43,6 @@ import Util (tentar)
 -- >   "orquestrador": "10.0.0.5",
 -- >   "workerId": "WIN-PA-01",
 -- >   "pa": { "executavel": "C:\\Users\\PA\\Desktop\\PA_Auto\\run_ahk.bat", "argumentos": [] },
--- >   "compactador": { "executavel": "C:\\Program Files\\7-Zip\\7z.exe", "argumentos": [] },
 -- >   "pastaCompartilhada": "\\\\servidor\\Compartilhado",
 -- >   "resolucao": { "largura": 1920, "altura": 1080 },
 -- >   "escala": 100
@@ -65,9 +65,6 @@ data ConfigWorker = ConfigWorker
     -- ^ Precisa estar cadastrado e ativo na tabela workers do orquestrador, com
     -- o mesmo tipo
   , cfgFuncao             :: Funcao
-  , cfgCompactador        :: Programa
-    -- ^ 7-Zip de linha de comando (7z.exe ou 7zz), que compacta os resultados
-    -- (IPED) e os pacotes de logs (os dois tipos)
   , cfgPastaCompartilhada :: FilePath
     -- ^ Raiz da pasta compartilhada, com as pastas Demandas e Processados
     -- (ver "Domain.Pastas")
@@ -76,11 +73,18 @@ data ConfigWorker = ConfigWorker
 -- | O que o worker processa, com o que cada tipo precisa.
 data Funcao
   = ProcessaPA ConfigPA
-  | ProcessaIPED Programa
+  | ProcessaIPED ConfigIPED
+  deriving (Show)
+
+data ConfigIPED = ConfigIPED
+  { ipedPrograma    :: Programa
     -- ^ Programa do IPED (ex.: iped.sh, ou java com "-jar" e o iped.jar nos
     -- argumentos). O worker acrescenta "-d <ufdr> -o <saída> --portable" e,
     -- se o perfil escolhido não for o padrão, "-profile <perfil>".
-  deriving (Show)
+  , ipedCompactador :: Programa
+    -- ^ 7-Zip de linha de comando (7zz ou 7z.exe), que compacta os resultados
+    -- num .7z com senha
+  } deriving (Show)
 
 data ConfigPA = ConfigPA
   { paScript    :: Programa
@@ -118,7 +122,7 @@ data ArquivoConfig = ArquivoConfig
   , acWorkerId           :: WorkerId
   , acPa                 :: Maybe Programa
   , acIped               :: Maybe Programa
-  , acCompactador        :: Programa
+  , acCompactador        :: Maybe Programa
   , acPastaCompartilhada :: FilePath
   , acResolucao          :: Maybe Resolucao
   , acEscala             :: Maybe Int
@@ -145,9 +149,7 @@ carregarConfig caminho = lerConfigJson caminho >>= either (pure . Left) validar
   where
     validar ac = do
       let raiz = acPastaCompartilhada ac
-          compactador = progExecutavel (acCompactador ac)
           subpastas = [ raiz </> T.unpack p | p <- [pastaEntradas, pastaResultados] ]
-      compactadorExiste <- doesFileExist compactador
       subpastasExistem <- mapM doesDirectoryExist subpastas
       (problemasFuncao, mFuncao) <- validarFuncao raiz ac
       let vazios = [ campo | (campo, valor) <- [ ("orquestrador", T.pack (acOrquestrador ac))
@@ -155,7 +157,6 @@ carregarConfig caminho = lerConfigJson caminho >>= either (pure . Left) validar
                            , T.null (T.strip valor) ]
           problemas = [ "o campo \"" <> campo <> "\" está vazio" | campo <- vazios ]
                    <> problemasFuncao
-                   <> [ "o executável do campo \"compactador\" não existe: " <> T.pack compactador | not compactadorExiste ]
                    <> [ "a pasta " <> T.pack p <> " não existe (o campo \"pastaCompartilhada\" precisa apontar \
                         \para a raiz da pasta compartilhada, com as pastas " <> pastaEntradas <> " e "
                         <> pastaResultados <> ")"
@@ -165,7 +166,6 @@ carregarConfig caminho = lerConfigJson caminho >>= either (pure . Left) validar
           { cfgOrquestrador = acOrquestrador ac
           , cfgWorkerId = acWorkerId ac
           , cfgFuncao = funcao
-          , cfgCompactador = acCompactador ac
           , cfgPastaCompartilhada = raiz
           }
         _ -> Left $ "Configuração em " <> T.pack caminho <> ": " <> T.intercalate "; " problemas <> "."
@@ -174,30 +174,37 @@ carregarConfig caminho = lerConfigJson caminho >>= either (pure . Left) validar
 validarFuncao :: FilePath -> ArquivoConfig -> IO ([Text], Maybe Funcao)
 validarFuncao raiz ac = case acTipo ac of
   WorkerPA -> case acPa ac of
-    Nothing -> pure (faltando "pa" <> sobrando [("iped", isJust (acIped ac))], Nothing)
+    Nothing -> pure (faltando "pa" <> doOutroTipo, Nothing)
     Just script -> do
       existe <- doesFileExist (progExecutavel script)
       problemasIni <- if existe then verificarConfigIni raiz script else pure []
       let resolucaoInvalida = case acResolucao ac of
             Just (Resolucao l a) -> l <= 0 || a <= 0
             Nothing -> False
-          problemas = sobrando [("iped", isJust (acIped ac))]
+          problemas = doOutroTipo
                    <> [ "o executável do campo \"pa\" não existe: " <> T.pack (progExecutavel script) | not existe ]
                    <> problemasIni
                    <> [ "a largura e a altura do campo \"resolucao\" precisam ser maiores que zero" | resolucaoInvalida ]
                    <> [ "o campo \"escala\" precisa estar entre 100 e 500 (porcentagem)"
                       | Just e <- [acEscala ac], e < 100 || e > 500 ]
       pure (problemas, Just (ProcessaPA (ConfigPA script (acResolucao ac) (acEscala ac))))
-  WorkerIPED -> do
-    let doOutroTipo = sobrando [ ("pa", isJust (acPa ac)), ("resolucao", isJust (acResolucao ac))
-                               , ("escala", isJust (acEscala ac)) ]
-    case acIped ac of
-      Nothing -> pure (faltando "iped" <> doOutroTipo, Nothing)
-      Just iped -> do
-        existe <- doesFileExist (progExecutavel iped)
-        pure ( doOutroTipo <> [ "o executável do campo \"iped\" não existe: " <> T.pack (progExecutavel iped) | not existe ]
-             , Just (ProcessaIPED iped) )
+    where
+      doOutroTipo = sobrando [("iped", isJust (acIped ac)), ("compactador", isJust (acCompactador ac))]
+  WorkerIPED -> case (acIped ac, acCompactador ac) of
+    (Just iped, Just compactador) -> do
+      problemas <- concat <$> mapM programaInexistente [("iped", iped), ("compactador", compactador)]
+      pure (doOutroTipo <> problemas, Just (ProcessaIPED (ConfigIPED iped compactador)))
+    (mIped, mCompactador) -> pure
+      ( concat [ faltando campo | (campo, False) <- [("iped", isJust mIped), ("compactador", isJust mCompactador)] ]
+          <> doOutroTipo
+      , Nothing )
+    where
+      doOutroTipo = sobrando [ ("pa", isJust (acPa ac)), ("resolucao", isJust (acResolucao ac))
+                             , ("escala", isJust (acEscala ac)) ]
   where
+    programaInexistente (campo, programa) = do
+      existe <- doesFileExist (progExecutavel programa)
+      pure [ "o executável do campo \"" <> campo <> "\" não existe: " <> T.pack (progExecutavel programa) | not existe ]
     tipo = codigoTipoWorker (acTipo ac)
     faltando campo = [ "o campo \"" <> campo <> "\" é obrigatório num worker do tipo " <> tipo ]
     sobrando campos = [ "o campo \"" <> campo <> "\" não se aplica a um worker do tipo " <> tipo

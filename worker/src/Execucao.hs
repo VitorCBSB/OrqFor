@@ -34,7 +34,7 @@ import System.FilePath ((</>))
 
 import Ambiente
 import ArquivosDemanda (arquivoLogDemanda)
-import ConfigWorker (ConfigPA (..), ConfigWorker (..), Funcao (..), Programa, tipoDaFuncao)
+import ConfigWorker (ConfigIPED (..), ConfigPA (..), ConfigWorker (..), Funcao (..), tipoDaFuncao)
 import Domain.Pastas
   ( arquivoEvidencia, caminhoCompartilhadoDe, caminhoDoResultado, caminhoLocal, subpastaProcessadosIPED )
 import Domain.Protocol
@@ -92,12 +92,11 @@ executarDemanda amb demanda = do
     -- inicialização) são capturadas e viram falha.
     desfecho <- tentar $ case cfgFuncao cfg of
       ProcessaPA configPA -> etapaPA ctx raiz configPA
-      ProcessaIPED iped -> etapaIPED ctx raiz iped resultado
+      ProcessaIPED configIPED -> etapaIPED ctx raiz configIPED resultado
 
     -- Antes do resultado: depois dele o orquestrador já pode enviar outra
     -- demanda a este worker. Um problema aqui não afeta o resultado.
-    pacote <- tentar (montarPacoteLogs (cfgCompactador cfg) tipo (ambDirLogs amb) (ambDirPendentes amb)
-                        did inicio (ctxArquivoLog ctx))
+    pacote <- tentar (montarPacoteLogs tipo (ambDirLogs amb) (ambDirPendentes amb) did inicio (ctxArquivoLog ctx))
     arquivoPacote <- case pacote of
       Right (Right arquivo) -> Just arquivo <$ anotar ctx ("logs reunidos em " <> T.pack arquivo)
       Right (Left e) -> Nothing <$ anotar ctx ("os logs não puderam ser reunidos: " <> e)
@@ -132,15 +131,15 @@ etapaPA ctx raiz configPA =
 
 -- | Etapa do IPED: processa o que o PA gerou, compacta os resultados e devolve
 -- a mensagem de fim da demanda.
-etapaIPED :: Contexto -> FilePath -> Programa -> CaminhoCompartilhado -> Passo MsgDoWorker
-etapaIPED ctx raiz iped resultado = case demandaEntradaIped (ctxDemanda ctx) of
+etapaIPED :: Contexto -> FilePath -> ConfigIPED -> CaminhoCompartilhado -> Passo MsgDoWorker
+etapaIPED ctx raiz configIPED resultado = case demandaEntradaIped (ctxDemanda ctx) of
   Nothing -> pure (Left (Falha "A demanda chegou ao IPED sem o UFDR gerado pelo PA."))
   Just entrada -> do
     let ufdr = caminhoLocal raiz entrada
     comoFalha (verificarEntrada ufdr) >>? \() ->
       comoFalha (verificarSaidaIped (ctxPasta ctx)) >>? \() ->
-      executarIPED ctx iped ufdr >>? \() ->
-      compactarResultados ctx >>? \() ->
+      executarIPED ctx (ipedPrograma configIPED) ufdr >>? \() ->
+      compactarResultados ctx (ipedCompactador configIPED) >>? \() ->
       pure (Right (DemandaConcluida (ctxDemandaId ctx) resultado))
 
 -- | O arquivo a processar precisa existir. O orquestrador confere a extração no

@@ -13,8 +13,7 @@ import qualified Data.Text.Encoding as TE
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 
-import Ambiente (Ambiente (..))
-import ConfigWorker (ConfigWorker (..))
+import ConfigWorker (Programa)
 import Domain.Pastas (arquivoCompactado, arquivoSenhaCompactado, subpastaProcessadosIPED, subpastaProcessadosPA)
 import Domain.Types (EtapaProcessamento (CalculandoHash, Compactando))
 import Etapas.Contexto
@@ -26,8 +25,8 @@ import Util (tentar)
 -- | Compacta as saídas do PA e do IPED num único .7z com senha e grava o hash
 -- dele. O -mhe=on criptografa também os nomes dos arquivos. A senha é gravada
 -- antes da compactação, para que nunca exista um .7z sem a senha dele.
-compactarResultados :: Contexto -> Passo ()
-compactarResultados ctx = do
+compactarResultados :: Contexto -> Programa -> Passo ()
+compactarResultados ctx compactador = do
   etapa ctx Compactando
   senha <- gerarSenha
   let segredo = T.unpack senha
@@ -46,7 +45,6 @@ compactarResultados ctx = do
         etapa ctx CalculandoHash
         comoFalha (gravarHashRegistrado (anotar ctx) caminhoCompactado)
   where
-    compactador = cfgCompactador (ambConfig (ctxAmbiente ctx))
     pasta = ctxPasta ctx
     caminhoCompactado = pasta </> arquivoCompactado
     caminhoSenha = pasta </> arquivoSenhaCompactado

@@ -28,7 +28,7 @@ executable worker
         Sessao
         SessaoGrafica
     default-language: GHC2024
-    build-depends: base >= 4 && < 5, aeson, shared, websockets, bytestring, text, stm, process, directory, filepath, time, JuicyPixels, crypton
+    build-depends: base >= 4 && < 5, aeson, shared, websockets, bytestring, text, stm, process, directory, filepath, time, JuicyPixels, crypton, zip-archive
     ghc-options: -Wall -threaded
     -- APIs do Windows usadas pela verificação da sessão gráfica (SessaoGrafica) e pela captura da tela (CapturaTela)
     if os(windows)

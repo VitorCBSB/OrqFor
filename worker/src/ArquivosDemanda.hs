@@ -5,12 +5,11 @@
 --
 -- > demanda-<id>.log                    saída de todos os programas da demanda
 -- > demanda-<id>_<data-hora>.png        captura de tela de uma falha
--- > demanda-<id>_LEIA-ME.txt            temporário: o que faltou no pacote de logs
 module ArquivosDemanda
   ( arquivoLogDemanda
   , arquivoCaptura
   , ehCapturaDaDemanda
-  , arquivoLeiaMe
+  , nomeLeiaMe
   ) where
 
 import Data.List (isPrefixOf, isSuffixOf)
@@ -34,5 +33,6 @@ arquivoCaptura dir did quando =
 ehCapturaDaDemanda :: DemandaId -> FilePath -> Bool
 ehCapturaDaDemanda did nome = (prefixo did <> "_") `isPrefixOf` nome && ".png" `isSuffixOf` nome
 
-arquivoLeiaMe :: FilePath -> DemandaId -> FilePath
-arquivoLeiaMe dir did = dir </> (prefixo did <> "_LEIA-ME.txt")
+-- | Nome, dentro do pacote de logs, do texto que explica o que faltou nele.
+nomeLeiaMe :: DemandaId -> FilePath
+nomeLeiaMe did = prefixo did <> "_LEIA-ME.txt"

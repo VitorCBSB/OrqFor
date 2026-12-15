@@ -18,8 +18,10 @@ module PacoteLogs
   , caminhoDoLogIped
   ) where
 
+import Codec.Archive.Zip (addEntryToArchive, emptyArchive, fromArchive, toEntry)
 import Control.Monad (filterM, forM)
 import qualified Data.ByteString as BS
+import qualified Data.ByteString.Lazy as BL
 import Data.Char (toLower)
 import Data.List (isPrefixOf, isSuffixOf, maximumBy)
 import Data.Ord (comparing)
@@ -28,68 +30,62 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Text.Encoding.Error (lenientDecode)
 import Data.Time (UTCTime)
+import Data.Time.Clock.POSIX (getPOSIXTime, utcTimeToPOSIXSeconds)
 import System.Directory
   ( doesDirectoryExist, doesFileExist, getModificationTime, getTemporaryDirectory
-  , listDirectory, removeFile, renameFile )
+  , listDirectory, renameFile )
 import System.Environment (lookupEnv)
-import System.Exit (ExitCode (..))
-import System.FilePath (takeExtension, (</>))
-import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
+import System.FilePath (takeExtension, takeFileName, (</>))
 
-import ArquivosDemanda (arquivoLeiaMe, ehCapturaDaDemanda)
-import ConfigWorker (Programa (..))
+import ArquivosDemanda (ehCapturaDaDemanda, nomeLeiaMe)
 import Domain.Types (DemandaId (..), TipoWorker (..))
 import Pendentes (arquivoLogsPendentes)
 import Util (tentar)
 
 -- | Monta o pacote na pasta de pendentes (ver "Pendentes") e devolve o caminho
--- dele. O .zip é criado pelo 7-Zip que o worker já usa para os resultados.
+-- dele. Cada arquivo é lido inteiro de uma vez, para ficar aberto o mínimo
+-- possível; um arquivo que não puder ser lido (ex.: ainda aberto com bloqueio
+-- por outro programa) fica de fora, com o motivo no LEIA-ME.
 montarPacoteLogs
-  :: Programa    -- ^ 7-Zip
-  -> TipoWorker  -- ^ a etapa feita por este worker: define quais logs entram
+  :: TipoWorker  -- ^ a etapa feita por este worker: define quais logs entram
   -> FilePath    -- ^ pasta dos logs das demandas
   -> FilePath    -- ^ pasta de pendentes
   -> DemandaId
   -> UTCTime     -- ^ início da demanda
   -> FilePath    -- ^ log da demanda
   -> IO (Either Text FilePath)
-montarPacoteLogs compactador tipo dirLogs dirPendentes did inicio arquivoLog = do
+montarPacoteLogs tipo dirLogs dirPendentes did inicio arquivoLog = do
   existeLog <- doesFileExist arquivoLog
   -- As capturas de tela e o log do Physical Analyzer só existem no worker de PA;
   -- o log do IPED, só no de IPED
   (capturas, logEtapa) <- case tipo of
     WorkerPA -> (,) <$> capturasDaDemanda dirLogs did <*> (Just . ("Physical Analyzer",) <$> localizarLogPA inicio)
     WorkerIPED -> (,) [] . Just . ("IPED",) <$> localizarLogIped arquivoLog inicio
+  let encontrados = [ arquivoLog | existeLog ] <> capturas <> [ a | Just (_, Right a) <- [logEtapa] ]
+  lidos <- forM encontrados $ \arquivo -> (arquivo,) <$> tentar (lerEntrada arquivo)
+  agora <- getPOSIXTime
   let faltas = [ "Log da demanda não encontrado: " <> T.pack arquivoLog <> "." | not existeLog ]
             <> [ "Log do " <> programa <> " não encontrado: " <> m <> "." | Just (programa, Left m) <- [logEtapa] ]
-      arquivos = [ arquivoLog | existeLog ] <> capturas <> [ a | Just (_, Right a) <- [logEtapa] ]
-      leiaMe = arquivoLeiaMe dirLogs did
+            <> [ "Não foi possível ler " <> T.pack arquivo <> ": " <> T.pack (show e) <> "." | (arquivo, Left e) <- lidos ]
+      -- UTF-8 com BOM, para o Bloco de Notas mostrar os acentos
+      leiaMe = [ toEntry (nomeLeiaMe did) (floor agora)
+                   (BL.fromStrict (BS.pack [0xEF, 0xBB, 0xBF] <> TE.encodeUtf8 (T.unlines faltas)))
+               | not (null faltas) ]
+      entradas = [ entrada | (_, Right entrada) <- lidos ] <> leiaMe
       destino = arquivoLogsPendentes dirPendentes did
       temporario = destino <> ".tmp"
-  -- UTF-8 com BOM, para o Bloco de Notas mostrar os acentos
-  incluidos <- if null faltas
-    then pure arquivos
-    else do
-      BS.writeFile leiaMe (BS.pack [0xEF, 0xBB, 0xBF] <> TE.encodeUtf8 (T.unlines faltas))
-      pure (arquivos <> [leiaMe])
-  _ <- tentar (removeFile temporario)
-  -- -ssw: lê também arquivos ainda abertos por outro programa; -bso0 -bsp0: sem
-  -- mensagens nem progresso na saída. Nos arquivos com caminho completo, o
-  -- 7-Zip guarda só o nome.
-  r <- tentar $ readCreateProcessWithExitCode
-         (proc (progExecutavel compactador)
-               (progArgumentos compactador <> ["a", "-tzip", "-ssw", "-bso0", "-bsp0", temporario] <> incluidos))
-           { cwd = Just dirLogs }
-         ""
-  _ <- if null faltas then pure (Right ()) else tentar (removeFile leiaMe)
-  case r of
-    Left e -> pure (Left ("não foi possível executar o 7-Zip: " <> T.pack (show e)))
-    -- Código 1 é aviso (ex.: um arquivo não pôde ser lido); o pacote é gerado
-    Right (ExitFailure c, _, erro) | c > 1 ->
-      pure (Left ("o 7-Zip terminou com o código " <> T.pack (show c) <> ": " <> T.strip (T.pack erro)))
-    Right _ -> do
-      renameFile temporario destino
-      pure (Right destino)
+  gravado <- tentar $ do
+    BL.writeFile temporario (fromArchive (foldr addEntryToArchive emptyArchive entradas))
+    renameFile temporario destino
+  pure $ case gravado of
+    Left e -> Left ("não foi possível gravar o pacote: " <> T.pack (show e))
+    Right () -> Right destino
+  where
+    -- No pacote, cada arquivo leva só o nome, com a data de modificação original
+    lerEntrada arquivo = do
+      conteudo <- BS.readFile arquivo
+      modificado <- getModificationTime arquivo
+      pure (toEntry (takeFileName arquivo) (floor (utcTimeToPOSIXSeconds modificado)) (BL.fromStrict conteudo))
 
 -- | Capturas de tela da demanda (ver "ArquivosDemanda").
 capturasDaDemanda :: FilePath -> DemandaId -> IO [FilePath]

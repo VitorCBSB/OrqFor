@@ -6,10 +6,6 @@
     "executavel": "C:\\Users\\PA\\Desktop\\PA_Auto\\run_ahk.bat",
     "argumentos": []
   },
-  "compactador": {
-    "executavel": "C:\\Program Files\\7-Zip\\7z.exe",
-    "argumentos": []
-  },
   "pastaCompartilhada": "\\\\servidor\\Compartilhado",
   "resolucao": { "largura": 1920, "altura": 1080 },
   "escala": 100
