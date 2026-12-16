@@ -63,4 +63,5 @@ INSERT INTO estados_processamento (id, codigo, descricao) VALUES
     (7, 'CANCELADO',       'Cancelado pelo usuário'),
     (8, 'COMPACTANDO',     'Compactando os resultados'),
     (9, 'CALCULANDO_HASH', 'Calculando o hash do arquivo compactado'),
-    (10, 'NA_FILA_IPED',   'Na fila do IPED (aguardando máquina)');
+    (10, 'NA_FILA_IPED',   'Na fila do IPED (aguardando máquina)'),
+    (11, 'ENVIANDO_RESULTADOS', 'Enviando os resultados para a pasta compartilhada');

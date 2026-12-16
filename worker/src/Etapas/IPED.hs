@@ -1,7 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | Etapa do IPED: processa o UFDR gerado pelo Physical Analyzer, ou a imagem
--- .E01, e grava o hash da lista de arquivos que o IPED produz.
+-- .E01, e grava o hash da lista de arquivos que o IPED produz. A saída vai para
+-- a pasta de trabalho local (ver "Etapas.Envio" para o envio à pasta
+-- compartilhada); só a entrada é lida da pasta compartilhada.
 module Etapas.IPED
   ( executarIPED
   ) where
@@ -20,17 +22,16 @@ import Etapas.Contexto
 import Etapas.Programa
 import HashArquivo (gravarHashRegistrado)
 
-executarIPED :: Contexto -> TipoEvidencia -> Programa -> FilePath -> Passo ()
-executarIPED ctx tipo iped entrada = do
+executarIPED :: Contexto -> TipoEvidencia -> Programa -> FilePath -> FilePath -> Passo ()
+executarIPED ctx tipo iped trabalho entrada = do
   etapa ctx ExecutandoIPED
-  rodar ctx "IPED" iped pasta
+  rodar ctx "IPED" iped trabalho
     (["-d", entrada, "-o", saida, "--portable", "-log", logIped]
       <> argumentosPerfilIped (perfilIPED (demandaConfig (ctxDemanda ctx))))
     opcoesPadrao >>? \() ->
     comoFalha (gravarHashListaIped ctx saida)
   where
-    pasta = ctxPasta ctx
-    saida = pasta </> subpastaProcessadosIPED tipo
+    saida = trabalho </> subpastaProcessadosIPED tipo
     logIped = arquivoLogIped (ambDirLogs (ctxAmbiente ctx)) (ctxDemandaId ctx)
 
 -- | Perfil de processamento do IPED escolhido no formulário. O perfil padrão

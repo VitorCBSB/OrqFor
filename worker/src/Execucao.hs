@@ -28,10 +28,10 @@ import qualified Control.Exception as EX
 import Control.Monad (forM_, when)
 import Data.Text (Text)
 import qualified Data.Text as T
-import Data.Time (getCurrentTime)
+import Data.Time (defaultTimeLocale, formatTime, getCurrentTime, getZonedTime)
 import System.Directory
   ( createDirectoryIfMissing, doesDirectoryExist, doesFileExist, doesPathExist, listDirectory, removeDirectory
-  , renameDirectory )
+  , removeDirectoryRecursive, renameDirectory )
 import System.FilePath ((</>))
 
 import Ambiente
@@ -45,6 +45,7 @@ import Domain.Protocol
 import Domain.Types
 import Etapas.Compactacao (compactarResultados)
 import Etapas.Contexto
+import Etapas.Envio (enviarResultados)
 import Etapas.IPED (executarIPED)
 import Etapas.PA (executarPA)
 import Log (registrar)
@@ -145,18 +146,45 @@ etapaIPED ctx raiz configIPED resultado =
     (Nothing, _) -> pure (Left (Falha "A demanda chegou ao IPED sem o que processar (o UFDR gerado pelo PA ou a imagem .E01)."))
     (_, Nothing) -> pure (Left (Falha ("A evidência da demanda não é um .ufdx nem um .E01: " <> unCaminho (demandaEntrada demanda) <> ".")))
     (Just entrada, Just tipo) -> do
+      agora <- getZonedTime
       let arquivo = caminhoLocal raiz entrada
+          -- Uma pasta por tentativa (a data evita misturar com restos de uma
+          -- demanda de mesmo número de um banco anterior)
+          trabalho = ipedPastaTrabalho configIPED
+            </> ("demanda-" <> show (unDemandaId (ctxDemandaId ctx)) <> "_"
+                 <> formatTime defaultTimeLocale "%Y%m%d-%H%M%S" agora)
           -- Sem o PA, é o IPED que começa a pasta de resultados
           prepararSaida = case tipo of
             ImagemE01 -> prepararPasta ctx (pastaDeFalha ctx raiz)
             ExtracaoCellebrite -> verificarSaidaIped (ctxPasta ctx) tipo
       comoFalha (verificarEntrada arquivo) >>? \() ->
         comoFalha prepararSaida >>? \() ->
-        executarIPED ctx tipo (ipedPrograma configIPED) arquivo >>? \() ->
-        compactarResultados ctx tipo (ipedCompactador configIPED) >>? \() ->
-        pure (Right (DemandaConcluida (ctxDemandaId ctx) resultado))
+        comoFalha (criarPastaTrabalho ctx trabalho) >>? \() ->
+        executarIPED ctx tipo (ipedPrograma configIPED) trabalho arquivo >>? \() ->
+        compactarResultados ctx tipo (ipedCompactador configIPED) trabalho >>? \() ->
+        enviarResultados ctx trabalho >>? \() -> do
+          -- Só depois de o envio ser confirmado; numa falha, a pasta fica para diagnóstico
+          removerPastaDeTrabalho ctx trabalho
+          pure (Right (DemandaConcluida (ctxDemandaId ctx) resultado))
   where
     demanda = ctxDemanda ctx
+
+-- | Cria a pasta local em que o IPED grava a saída e o 7-Zip cria o .7z.
+criarPastaTrabalho :: Contexto -> FilePath -> IO (Either Text ())
+criarPastaTrabalho ctx trabalho = do
+  criada <- tentar (createDirectoryIfMissing True trabalho)
+  case criada of
+    Left e -> pure (Left ("Não foi possível criar a pasta de trabalho " <> T.pack trabalho <> ": " <> T.pack (show e)))
+    Right () -> Right () <$ anotar ctx ("pasta de trabalho local: " <> T.pack trabalho)
+
+-- | Apaga a pasta de trabalho depois de os resultados terem sido enviados. Um
+-- problema aqui não afeta a demanda: só fica registrado.
+removerPastaDeTrabalho :: Contexto -> FilePath -> IO ()
+removerPastaDeTrabalho ctx trabalho = do
+  removida <- tentar (removeDirectoryRecursive trabalho)
+  case removida of
+    Left e -> anotar ctx ("não foi possível apagar a pasta de trabalho " <> T.pack trabalho <> ": " <> T.pack (show e))
+    Right () -> anotar ctx ("pasta de trabalho " <> T.pack trabalho <> " apagada")
 
 -- | O arquivo a processar precisa existir. O orquestrador confere a evidência no
 -- envio do formulário, mas a pasta pode ter mudado até a etapa começar.

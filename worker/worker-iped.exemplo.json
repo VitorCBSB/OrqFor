@@ -10,5 +10,6 @@
     "executavel": "/usr/bin/7zz",
     "argumentos": []
   },
+  "pastaTrabalho": "/var/tmp/orquestrador-forense",
   "pastaCompartilhada": "/mnt/shared"
 }

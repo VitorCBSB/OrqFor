@@ -13,8 +13,10 @@ executable worker
         CapturaTela
         ConfigIni
         ConfigWorker
+        CopiaArquivos
         Etapas.Compactacao
         Etapas.Contexto
+        Etapas.Envio
         Etapas.IPED
         Etapas.PA
         Etapas.Programa
@@ -33,3 +35,6 @@ executable worker
     -- APIs do Windows usadas pela verificação da sessão gráfica (SessaoGrafica) e pela captura da tela (CapturaTela)
     if os(windows)
         extra-libraries: wtsapi32 user32 shcore gdi32
+    -- fsync da cópia dos resultados (CopiaArquivos)
+    if !os(windows)
+        build-depends: unix

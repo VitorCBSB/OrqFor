@@ -29,6 +29,7 @@ data EstadoDemanda
   | EstadoExecutandoIPED
   | EstadoCompactando
   | EstadoCalculandoHash
+  | EstadoEnviando
   | EstadoFinalizado
   | EstadoErro
   | EstadoCancelado
@@ -46,6 +47,7 @@ idEstado EstadoErro           = 6
 idEstado EstadoCancelado      = 7
 idEstado EstadoCompactando    = 8
 idEstado EstadoCalculandoHash = 9
+idEstado EstadoEnviando       = 11
 
 -- | Coluna @codigo@ da tabela @estados_processamento@.
 codigoEstado :: EstadoDemanda -> Text
@@ -59,6 +61,7 @@ codigoEstado EstadoErro           = "ERRO"
 codigoEstado EstadoCancelado      = "CANCELADO"
 codigoEstado EstadoCompactando    = "COMPACTANDO"
 codigoEstado EstadoCalculandoHash = "CALCULANDO_HASH"
+codigoEstado EstadoEnviando       = "ENVIANDO_RESULTADOS"
 
 -- | Gravado no banco como o id numérico.
 instance ToField EstadoDemanda where
@@ -71,12 +74,13 @@ estadoDaEtapa ExecutandoPA   = EstadoExecutandoPA
 estadoDaEtapa ExecutandoIPED = EstadoExecutandoIPED
 estadoDaEtapa Compactando    = EstadoCompactando
 estadoDaEtapa CalculandoHash = EstadoCalculandoHash
+estadoDaEtapa EnviandoResultados = EstadoEnviando
 
 -- | Demanda atribuída a um worker e ainda não finalizada. É o que a
 -- reconciliação considera "em andamento" ao procurar demandas órfãs.
 estadosEmExecucao :: [EstadoDemanda]
 estadosEmExecucao = [EstadoInicializando, EstadoExecutandoPA, EstadoExecutandoIPED, EstadoCompactando
-                    , EstadoCalculandoHash]
+                    , EstadoCalculandoHash, EstadoEnviando]
 
 -- | Demanda que ainda não terminou: na fila ou em execução. É o que o filtro
 -- "Em andamento" da interface Web exibe.

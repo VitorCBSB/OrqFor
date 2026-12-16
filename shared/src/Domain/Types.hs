@@ -93,6 +93,7 @@ data EtapaProcessamento
   | ExecutandoIPED
   | Compactando
   | CalculandoHash
+  | EnviandoResultados
   deriving stock (Show, Eq, Generic)
 
 instance ToJSON EtapaProcessamento

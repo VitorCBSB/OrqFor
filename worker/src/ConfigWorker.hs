@@ -26,8 +26,8 @@ import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Data.Text as T
 import GHC.Generics (Generic)
-import System.Directory (doesDirectoryExist, doesFileExist)
-import System.FilePath ((</>))
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist)
+import System.FilePath (isAbsolute, (</>))
 
 import ConfigIni (lerIni)
 import ConfigJson (lerConfigJson, opcoesConfig)
@@ -56,6 +56,7 @@ import Util (tentar)
 -- >   "workerId": "LNX-IPED-01",
 -- >   "iped": { "executavel": "/home/iped/.nix-profile/bin/iped", "argumentos": ["--nogui"] },
 -- >   "compactador": { "executavel": "/usr/bin/7zz", "argumentos": [] },
+-- >   "pastaTrabalho": "/var/tmp/orquestrador-forense",
 -- >   "pastaCompartilhada": "/mnt/shared"
 -- > }
 data ConfigWorker = ConfigWorker
@@ -85,6 +86,11 @@ data ConfigIPED = ConfigIPED
   , ipedCompactador :: Programa
     -- ^ 7-Zip de linha de comando (7zz ou 7z.exe), que compacta os resultados
     -- num .7z com senha
+  , ipedPastaTrabalho :: FilePath
+    -- ^ Pasta local (num disco da própria máquina, e não na pasta compartilhada)
+    -- em que o IPED grava a saída e o 7-Zip cria o .7z. Cada demanda usa uma
+    -- subpasta, que o worker apaga ao enviar os resultados à pasta compartilhada
+    -- e mantém se a demanda falhar. Caminho absoluto.
   } deriving (Show)
 
 data ConfigPA = ConfigPA
@@ -124,6 +130,7 @@ data ArquivoConfig = ArquivoConfig
   , acPa                 :: Maybe Programa
   , acIped               :: Maybe Programa
   , acCompactador        :: Maybe Programa
+  , acPastaTrabalho      :: Maybe FilePath
   , acPastaCompartilhada :: FilePath
   , acResolucao          :: Maybe Resolucao
   , acEscala             :: Maybe Int
@@ -190,13 +197,16 @@ validarFuncao raiz ac = case acTipo ac of
                       | Just e <- [acEscala ac], e < 100 || e > 500 ]
       pure (problemas, Just (ProcessaPA (ConfigPA script (acResolucao ac) (acEscala ac))))
     where
-      doOutroTipo = sobrando [("iped", isJust (acIped ac)), ("compactador", isJust (acCompactador ac))]
-  WorkerIPED -> case (acIped ac, acCompactador ac) of
-    (Just iped, Just compactador) -> do
+      doOutroTipo = sobrando [ ("iped", isJust (acIped ac)), ("compactador", isJust (acCompactador ac))
+                             , ("pastaTrabalho", isJust (acPastaTrabalho ac)) ]
+  WorkerIPED -> case (acIped ac, acCompactador ac, acPastaTrabalho ac) of
+    (Just iped, Just compactador, Just trabalho) -> do
       problemas <- concat <$> mapM programaInexistente [("iped", iped), ("compactador", compactador)]
-      pure (doOutroTipo <> problemas, Just (ProcessaIPED (ConfigIPED iped compactador)))
-    (mIped, mCompactador) -> pure
-      ( concat [ faltando campo | (campo, False) <- [("iped", isJust mIped), ("compactador", isJust mCompactador)] ]
+      problemasPasta <- prepararPastaTrabalho trabalho
+      pure (doOutroTipo <> problemas <> problemasPasta, Just (ProcessaIPED (ConfigIPED iped compactador trabalho)))
+    (mIped, mCompactador, mTrabalho) -> pure
+      ( concat [ faltando campo | (campo, False) <- [ ("iped", isJust mIped), ("compactador", isJust mCompactador)
+                                                    , ("pastaTrabalho", isJust mTrabalho) ] ]
           <> doOutroTipo
       , Nothing )
     where
@@ -210,6 +220,17 @@ validarFuncao raiz ac = case acTipo ac of
     faltando campo = [ "o campo \"" <> campo <> "\" é obrigatório num worker do tipo " <> tipo ]
     sobrando campos = [ "o campo \"" <> campo <> "\" não se aplica a um worker do tipo " <> tipo
                       | (campo, presente) <- campos, presente ]
+
+-- | A pasta de trabalho do IPED precisa ser um caminho absoluto e poder ser
+-- criada por este usuário.
+prepararPastaTrabalho :: FilePath -> IO [Text]
+prepararPastaTrabalho trabalho
+  | not (isAbsolute trabalho) =
+      pure [ "o campo \"pastaTrabalho\" precisa ser um caminho absoluto: " <> T.pack trabalho ]
+  | otherwise = do
+      criada <- tentar (createDirectoryIfMissing True trabalho)
+      pure [ "não foi possível criar a pasta " <> T.pack trabalho <> " (campo \"pastaTrabalho\"): " <> T.pack (show e)
+           | Left e <- [criada] ]
 
 -- | Confere que o config.ini do script existe e que o worker conseguirá ajustá-lo
 -- para as demandas (simula o ajuste, sem gravar).

@@ -203,6 +203,7 @@ de `worker/worker-iped.exemplo.json`:
     "executavel": "/usr/bin/7zz",
     "argumentos": []
   },
+  "pastaTrabalho": "/var/tmp/orquestrador-forense",
   "pastaCompartilhada": "/mnt/shared"
 }
 ```
@@ -215,6 +216,14 @@ de `worker/worker-iped.exemplo.json`:
 - `iped.argumentos`: argumentos fixos. O worker acrescenta
   `-d <ufdr> -o <saída> --portable -log <log>` e, se o perfil escolhido no
   formulário não for o padrão, `-profile <perfil>`.
+- `pastaTrabalho`: uma pasta num disco local da máquina, com caminho absoluto. O
+  IPED grava a saída nela, e o 7-Zip cria o `.7z` nela. A pasta compartilhada
+  só recebe os resultados prontos, no fim (etapa "Enviando os resultados"). Isso
+  é muito mais rápido do que o IPED escrever pela rede. O usuário do serviço
+  precisa poder gravar nela, e o disco precisa comportar a saída e o `.7z` das
+  demandas que rodam ao mesmo tempo. Cada demanda usa uma subpasta, apagada
+  depois do envio. Numa falha, a subpasta fica para diagnóstico: apague-a à mão
+  quando não precisar mais dela.
 - `pastaCompartilhada`: a raiz da pasta compartilhada nesta máquina.
 
 **Serviço.** Copie `worker/linux/orquestrador-forense-worker.service` e ajuste
