@@ -35,6 +35,7 @@ library
         Web.Views.Layout
         Web.Views.Demandas
         Web.Views.NovaDemanda
+        Web.Views.RefazerDemanda
         Web.Views.Workers
 
 -- Só a inicialização: banco, threads e servidor HTTP/WebSocket.

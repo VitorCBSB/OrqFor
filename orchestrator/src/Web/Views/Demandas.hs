@@ -5,7 +5,7 @@ module Web.Views.Demandas
   , fragmentoListaDemandas
   ) where
 
-import Control.Monad (forM_)
+import Control.Monad (forM_, when)
 import Data.Map.Strict (Map)
 import Data.Text (Text, pack)
 import Lucid
@@ -14,6 +14,7 @@ import Web.Views.Layout
 import Web.Views.Workers (fragmentoWorkers)
 
 import Database
+import EstadoDemanda (EstadoDemanda (EstadoErro), codigoEstado)
 import Domain.Pastas (relativoAEntradas)
 import Domain.Types (CaminhoCompartilhado (..), DemandaId (..), EstadoWorker, Matricula (..), WorkerId (..))
 import Filtro
@@ -106,6 +107,9 @@ fragmentoListaDemandas _ (total, demandas) = do
     renderLinha d = tr_ $ do
       td_ $ do
         strong_ (toHtml (exibirDemanda (drId d)))
+        forM_ (drRefazDe d) $ \anterior -> do
+          br_ []
+          small_ (toHtml ("refaz a " <> exibirDemanda anterior))
         if drUrgente d
           then span_ [style_ "margin-left: 0.5rem; color: #c62828; font-weight: bold"] "[URGENTE]"
           else pure ()
@@ -119,6 +123,13 @@ fragmentoListaDemandas _ (total, demandas) = do
         forM_ (drMensagemErro d) $ \mensagem -> do
           br_ []
           small_ [style_ corErro] (toHtml mensagem)
+        -- Só uma vez por demanda; a página de confirmação confere o resto
+        when (drEstadoCodigo d == codigoEstado EstadoErro) $ do
+          br_ []
+          case drRefeitaComo d of
+            Just nova -> small_ (toHtml ("refeita como " <> exibirDemanda nova))
+            Nothing -> small_ (a_ [href_ ("/demandas/" <> pack (show (unDemandaId (drId d))) <> "/refazer")]
+                                  "Tentar novamente")
       td_ $ case (drWorkerPA d, drWorkerIPED d) of
         (Nothing, Nothing) -> "-"
         (pa, iped) -> do

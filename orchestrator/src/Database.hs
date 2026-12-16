@@ -12,6 +12,9 @@ module Database
   , inserirDemandasDB
   , listarDemandasDB
   , entradasEmAndamentoDaSPDB
+  , DemandaParaRefazer (..)
+  , buscarDemandaParaRefazerDB
+  , refazerDemandaDB
   , WorkerCadastrado (..)
   , buscarCadastroWorkerDB
   , listarWorkersDB
@@ -52,6 +55,7 @@ import Domain.Pastas (TipoEvidencia (..), tipoDaEntrada)
 import Domain.Types
 import EstadoDemanda
 import Filtro (FiltroDemandas (..), Situacao (..))
+import Log (exibirDemanda)
 import Migracoes (aplicarMigracoes)
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath (takeDirectory)
@@ -100,6 +104,10 @@ data DemandaResumo = DemandaResumo
   , drSubmetidaEm   :: UTCTime
   , drLogsRecebidos :: Bool
     -- ^ O pacote de logs já chegou (ver "LogsDemandas")
+  , drRefazDe       :: Maybe DemandaId
+    -- ^ A demanda com erro que esta refaz, se ela foi criada por "Tentar novamente"
+  , drRefeitaComo   :: Maybe DemandaId
+    -- ^ A demanda criada para refazer esta, se houver
   } deriving (Show)
 
 instance FromRow DemandaResumo where
@@ -119,6 +127,8 @@ instance FromRow DemandaResumo where
     drMensagemErro <- field
     drSubmetidaEm  <- field
     drLogsRecebidos <- field
+    drRefazDe      <- field
+    drRefeitaComo  <- field
 
     let drConfig = either (Left . T.pack) Right (decodificarConfig cfgTexto)
 
@@ -204,9 +214,7 @@ inserirDemandasDB pool usr@Usuario{..} cfg urgente sp entradas agora conflito = 
           (usuarioEmail, usuarioNome, usuarioMatricula, agora, agora)
 
         fmap Right $ forM entradas $ \entrada -> do
-          let (fila, entradaIped) = case tipoDaEntrada entrada of
-                Just ImagemE01 -> (EstadoNaFilaIPED, Just entrada)
-                _ -> (EstadoNaFilaPA, Nothing)
+          let (fila, entradaIped) = destinoInicial entrada
           execute conn
             "INSERT INTO demandas \
             \  (usuario_email, estado_id, config_json, urgente, sp_numero, sp_ano, evidencia, entrada_iped, submetida_em) \
@@ -229,9 +237,84 @@ inserirDemandasDB pool usr@Usuario{..} cfg urgente sp entradas agora conflito = 
             , demandaSP          = sp
             , demandaEntrada     = entrada
             , demandaEntradaIped = entradaIped
+            , demandaRefazDe     = Nothing
             , demandaUrgente     = urgente
             , demandaCriadaEm    = agora
             }
+
+-- | Fila em que a demanda de uma evidência começa, e o que o IPED processa
+-- desde o início (a própria imagem, no caso de um .E01).
+destinoInicial :: CaminhoCompartilhado -> (EstadoDemanda, Maybe CaminhoCompartilhado)
+destinoInicial evidencia = case tipoDaEntrada evidencia of
+  Just ImagemE01 -> (EstadoNaFilaIPED, Just evidencia)
+  _ -> (EstadoNaFilaPA, Nothing)
+
+-- | O que se precisa saber de uma demanda para decidir se ela pode ser refeita.
+data DemandaParaRefazer = DemandaParaRefazer
+  { prSP            :: SolicitacaoPericial
+  , prEvidencia     :: CaminhoCompartilhado
+  , prEmErro        :: Bool
+  , prMensagemErro  :: Maybe Text
+  , prWorker        :: Maybe WorkerId
+    -- ^ O último worker que ficou com a demanda
+  , prRefeitaComo   :: Maybe DemandaId
+    -- ^ A demanda que já a refez, se houver
+  }
+
+buscarDemandaParaRefazerDB :: DBPool -> DemandaId -> IO (Maybe DemandaParaRefazer)
+buscarDemandaParaRefazerDB pool did = withDB pool $ \conn -> lerParaRefazer conn did
+
+lerParaRefazer :: Connection -> DemandaId -> IO (Maybe DemandaParaRefazer)
+lerParaRefazer conn did = do
+  linhas <- query conn
+    "SELECT d.sp_numero, d.sp_ano, d.evidencia, d.estado_id, d.mensagem_erro, d.worker_id, \
+    \  (SELECT r.id FROM demandas r WHERE r.refazer_de = d.id) \
+    \FROM demandas d WHERE d.id = ?;"
+    (Only did)
+  pure $ case linhas of
+    (spNum, spAno, evidencia, estado, erro, worker, refeita) : _ -> Just DemandaParaRefazer
+      { prSP = SolicitacaoPericial spNum spAno
+      , prEvidencia = evidencia
+      , prEmErro = estado == idEstado EstadoErro
+      , prMensagemErro = erro
+      , prWorker = worker
+      , prRefeitaComo = refeita
+      }
+    [] -> Nothing
+
+-- | Cria uma demanda nova que refaz uma demanda com erro, com os mesmos dados
+-- (solicitante, SP, configuração, urgência e evidência). A demanda com erro não
+-- muda: continua com os logs e o erro, e passa a constar como refeita. Cada
+-- demanda é refeita no máximo uma vez. O conflito com demandas em andamento
+-- (último parâmetro) é conferido como em 'inserirDemandasDB'.
+refazerDemandaDB
+  :: DBPool
+  -> DemandaId
+  -> UTCTime
+  -> ([(DemandaId, CaminhoCompartilhado)] -> CaminhoCompartilhado -> Maybe Text)
+  -> IO (Either Text DemandaId)
+refazerDemandaDB pool did agora conflito = withDB pool $ \conn -> withTransaction conn $ do
+  lida <- lerParaRefazer conn did
+  case lida of
+    Nothing -> pure (Left "A demanda não existe.")
+    Just pr
+      | not (prEmErro pr) -> pure (Left "Só demandas com erro podem ser tentadas novamente.")
+      | Just nova <- prRefeitaComo pr ->
+          pure (Left ("Esta demanda já foi refeita como " <> exibirDemanda nova <> "."))
+      | otherwise -> do
+          emAndamento <- entradasEmAndamento conn (prSP pr)
+          case conflito emAndamento (prEvidencia pr) of
+            Just motivo -> pure (Left motivo)
+            Nothing -> do
+              let (fila, entradaIped) = destinoInicial (prEvidencia pr)
+              execute conn
+                "INSERT INTO demandas \
+                \  (usuario_email, estado_id, config_json, urgente, sp_numero, sp_ano, evidencia, entrada_iped, \
+                \   refazer_de, submetida_em) \
+                \SELECT usuario_email, ?, config_json, urgente, sp_numero, sp_ano, evidencia, ?, id, ? \
+                \FROM demandas WHERE id = ?;"
+                (fila, entradaIped, agora, did)
+              Right . DemandaId <$> lastInsertRowId conn
 
 -- | Lista as demandas que atendem ao filtro, das mais recentes para as mais
 -- antigas, com os dados do usuário e a descrição do estado. Devolve o total de
@@ -249,7 +332,8 @@ listarDemandasDB pool filtro = withDB pool $ \conn -> do
     ( "SELECT \
       \  d.id, u.nome, u.matricula, \
       \  d.config_json, d.urgente, d.sp_numero, d.sp_ano, d.evidencia, e.codigo, e.descricao, d.worker_pa, d.worker_iped, d.mensagem_erro, d.submetida_em, \
-      \  d.logs_recebidos_em IS NOT NULL \
+      \  d.logs_recebidos_em IS NOT NULL, d.refazer_de, \
+      \  (SELECT r.id FROM demandas r WHERE r.refazer_de = d.id) \
       \FROM demandas d \
       \JOIN usuarios u ON u.email = d.usuario_email \
       \JOIN estados_processamento e ON e.id = d.estado_id"
@@ -375,7 +459,7 @@ buscarProximaDemandaFilaDB :: DBPool -> EstadoDemanda -> IO (Maybe ProximaDemand
 buscarProximaDemandaFilaDB pool fila = withDB pool $ \conn -> do
   rows <- query conn
     "SELECT d.id, u.nome, u.matricula, u.email, d.config_json, d.urgente, d.sp_numero, d.sp_ano, d.submetida_em, \
-    \  d.evidencia, d.entrada_iped \
+    \  d.evidencia, d.entrada_iped, d.refazer_de \
     \FROM demandas d \
     \JOIN usuarios u ON u.email = d.usuario_email \
     \WHERE d.estado_id = ? \
@@ -383,7 +467,7 @@ buscarProximaDemandaFilaDB pool fila = withDB pool $ \conn -> do
     \LIMIT 1;"
     (Only fila)
   pure $ case rows of
-    [(did, unome, umat, uemail, cfgTxt, urg, spNum, spAno, subEm) :. (entrada, entradaIped)] -> Just $
+    [(did, unome, umat, uemail, cfgTxt, urg, spNum, spAno, subEm) :. (entrada, entradaIped, refazDe)] -> Just $
       case decodificarConfig cfgTxt of
         Left erro -> ConfigIlegivel did (T.pack erro)
         Right cfg -> ProximaDemanda Demanda
@@ -393,6 +477,7 @@ buscarProximaDemandaFilaDB pool fila = withDB pool $ \conn -> do
           , demandaSP          = SolicitacaoPericial spNum spAno
           , demandaEntrada     = entrada
           , demandaEntradaIped = entradaIped
+          , demandaRefazDe     = refazDe
           , demandaUrgente     = urg
           , demandaCriadaEm    = subEm
           }

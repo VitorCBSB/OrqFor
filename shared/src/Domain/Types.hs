@@ -151,6 +151,10 @@ data Demanda = Demanda
   , demandaEntradaIped :: Maybe CaminhoCompartilhado
     -- ^ O que o IPED processa: o UFDR gerado pelo PA, ou a própria imagem .E01.
     -- Ausente enquanto uma extração .ufdx não passou pelo PA.
+  , demandaRefazDe     :: Maybe DemandaId
+    -- ^ Se a demanda foi criada por "Tentar novamente", a demanda com erro que
+    -- ela refaz. O worker, na primeira etapa, guarda ao lado o conteúdo parcial
+    -- que essa demanda deixou na pasta de resultados.
   , demandaConfig      :: ConfigProcessamento
   , demandaUrgente     :: Bool
   , demandaCriadaEm    :: UTCTime

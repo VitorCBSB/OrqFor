@@ -29,14 +29,17 @@ import Control.Monad (forM_, when)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Time (getCurrentTime)
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeDirectory)
+import System.Directory
+  ( createDirectoryIfMissing, doesDirectoryExist, doesFileExist, doesPathExist, listDirectory, removeDirectory
+  , renameDirectory )
 import System.FilePath ((</>))
 
 import Ambiente
 import ArquivosDemanda (arquivoLogDemanda)
 import ConfigWorker (ConfigIPED (..), ConfigPA (..), ConfigWorker (..), Funcao (..), tipoDaFuncao)
 import Domain.Pastas
-  ( TipoEvidencia (..), caminhoCompartilhadoDe, caminhoDoResultado, caminhoLocal, subpastaProcessadosIPED
+  ( TipoEvidencia (..), caminhoCompartilhadoDe, caminhoDaPastaDeFalha, caminhoDoResultado, caminhoLocal
+  , subpastaProcessadosIPED
   , tipoDaEntrada )
 import Domain.Protocol
 import Domain.Types
@@ -125,7 +128,7 @@ etapaPA ctx raiz configPA
   -- Antes de criar qualquer coisa, para não deixar uma pasta de resultados
   -- vazia por causa de um caminho errado
   comoFalha (verificarEntrada evidencia) >>? \() ->
-  comoFalha (prepararPasta (ctxPasta ctx)) >>? \() ->
+  comoFalha (prepararPasta ctx (pastaDeFalha ctx raiz)) >>? \() ->
   executarPA ctx (paScript configPA) evidencia >>? \ufdr ->
   pure $ case caminhoCompartilhadoDe raiz ufdr of
     Just relativo -> Right (PAConcluido (ctxDemandaId ctx) relativo)
@@ -145,7 +148,7 @@ etapaIPED ctx raiz configIPED resultado =
       let arquivo = caminhoLocal raiz entrada
           -- Sem o PA, é o IPED que começa a pasta de resultados
           prepararSaida = case tipo of
-            ImagemE01 -> prepararPasta (ctxPasta ctx)
+            ImagemE01 -> prepararPasta ctx (pastaDeFalha ctx raiz)
             ExtracaoCellebrite -> verificarSaidaIped (ctxPasta ctx) tipo
       comoFalha (verificarEntrada arquivo) >>? \() ->
         comoFalha prepararSaida >>? \() ->
@@ -164,16 +167,39 @@ verificarEntrada arquivo = do
     then Right ()
     else Left ("O arquivo a processar não existe: " <> T.pack arquivo <> ".")
 
+-- | Para onde vai a pasta de resultados parcial de uma demanda que está sendo
+-- refeita ("Tentar novamente"); Nothing numa demanda comum.
+pastaDeFalha :: Contexto -> FilePath -> Maybe FilePath
+pastaDeFalha ctx raiz = do
+  anterior <- demandaRefazDe demanda
+  pure (caminhoLocal raiz (caminhoDaPastaDeFalha anterior (caminhoDoResultado (demandaSP demanda) (demandaEntrada demanda))))
+  where
+    demanda = ctxDemanda ctx
+
 -- | Cria a pasta de resultados. Uma pasta que já tenha conteúdo não é usada,
--- para nunca gravar por cima de um processamento anterior.
-prepararPasta :: FilePath -> IO (Either Text ())
-prepararPasta pasta = do
+-- para nunca gravar por cima de um processamento anterior. Numa demanda que
+-- refaz outra com erro, o conteúdo da tentativa anterior é movido para
+-- @guardarEm@ (nada é apagado) e a pasta recomeça vazia.
+prepararPasta :: Contexto -> Maybe FilePath -> IO (Either Text ())
+prepararPasta ctx guardarEm = do
+  let pasta = ctxPasta ctx
   existe <- doesDirectoryExist pasta
   conteudo <- if existe then listDirectory pasta else [] <$ createDirectoryIfMissing True pasta
-  pure $ if null conteudo
-    then Right ()
-    else Left ("A pasta de resultados já existe e não está vazia: " <> T.pack pasta
-               <> ". Ela não é usada, para não misturar resultados de processamentos diferentes.")
+  case (null conteudo, guardarEm) of
+    (True, _) -> pure (Right ())
+    (False, Nothing) -> pure $ Left $ "A pasta de resultados já existe e não está vazia: " <> T.pack pasta
+      <> ". Ela não é usada, para não misturar resultados de processamentos diferentes."
+    (False, Just destino) -> do
+      ocupado <- doesPathExist destino
+      if ocupado
+        then pure $ Left $ "A pasta de resultados " <> T.pack pasta <> " tem conteúdo da tentativa anterior, mas "
+          <> T.pack destino <> ", onde ele seria guardado, já existe."
+        else do
+          movido <- tentar (renameDirectory pasta destino >> createDirectoryIfMissing True pasta)
+          case movido of
+            Left e -> pure $ Left $ "Não foi possível guardar o conteúdo da tentativa anterior em "
+              <> T.pack destino <> ": " <> T.pack (show e)
+            Right () -> Right () <$ anotar ctx ("conteúdo da tentativa anterior movido para " <> T.pack destino)
 
 -- | A saída do IPED não pode ter conteúdo de um processamento anterior.
 verificarSaidaIped :: FilePath -> TipoEvidencia -> IO (Either Text ())

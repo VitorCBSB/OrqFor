@@ -26,6 +26,8 @@ CREATE TABLE workers (
 -- entrada_iped é o que o IPED processa: o UFDR gerado pelo PA, ou a própria
 -- imagem .E01, que entra direto na fila do IPED (sem worker_pa). Enquanto
 -- estiver vazio, a extração .ufdx ainda não passou pelo PA.
+-- refazer_de é a demanda com erro que esta refaz ("Tentar novamente"). Cada
+-- demanda é refeita no máximo uma vez (índice único).
 
 CREATE TABLE demandas (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -45,8 +47,11 @@ CREATE TABLE demandas (
     submetida_em       TEXT NOT NULL,
     iniciada_em        TEXT,
     concluida_em       TEXT,
-    logs_recebidos_em  TEXT
+    logs_recebidos_em  TEXT,
+    refazer_de         INTEGER REFERENCES demandas(id)
 );
+
+CREATE UNIQUE INDEX demandas_refazer_de ON demandas(refazer_de) WHERE refazer_de IS NOT NULL;
 
 INSERT INTO estados_processamento (id, codigo, descricao) VALUES
     (1, 'NA_FILA_PA',      'Na fila do PA (aguardando máquina)'),

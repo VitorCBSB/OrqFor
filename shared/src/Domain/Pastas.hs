@@ -38,6 +38,7 @@ module Domain.Pastas
   , arquivoSenhaCompactado
   , caminhoDaEntrada
   , caminhoDoResultado
+  , caminhoDaPastaDeFalha
   , caminhoLocal
   , caminhoCompartilhadoDe
   , componentesCaminho
@@ -52,7 +53,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import System.FilePath (isRelative, joinPath, makeRelative, splitDirectories, (</>))
 
-import Domain.Types (CaminhoCompartilhado (..), SolicitacaoPericial (..))
+import Domain.Types (CaminhoCompartilhado (..), DemandaId (..), SolicitacaoPericial (..))
 
 -- | Onde os peritos colocam as extrações a processar.
 pastaEntradas :: Text
@@ -137,6 +138,14 @@ caminhoDoResultado sp evidencia =
   juntarComponentes (pastaResultados : pastaDaSP : componentesCaminho (relativoAEntradas (pastaDaEvidencia evidencia)))
   where
     pastaDaSP = "SP_" <> T.pack (show (ano sp)) <> "_" <> T.pack (show (numero sp))
+
+-- | Para onde vai a pasta de resultados de uma demanda com erro quando ela é
+-- refeita ("Tentar novamente"): a mesma pasta, com "_falha_<id da demanda com
+-- erro>" no fim do nome. O conteúdo é movido, nunca apagado.
+caminhoDaPastaDeFalha :: DemandaId -> CaminhoCompartilhado -> CaminhoCompartilhado
+caminhoDaPastaDeFalha (DemandaId did) resultado = case reverse (componentesCaminho resultado) of
+  ultimo : acima -> juntarComponentes (reverse ((ultimo <> "_falha_" <> T.pack (show did)) : acima))
+  [] -> resultado
 
 -- | O caminho sem o "Demandas" inicial (ex.: Demandas/Foo/Celular_01 ->
 -- Foo/Celular_01), como o perito o digitou.

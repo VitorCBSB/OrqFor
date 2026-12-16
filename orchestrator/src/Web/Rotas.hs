@@ -7,6 +7,7 @@ module Web.Rotas
 
 import Control.Concurrent.STM (atomically)
 import Control.Monad (forM_)
+import qualified Data.Map.Strict as Map
 import qualified Data.ByteString.Lazy as BL
 import Data.Either (isLeft, rights)
 import Data.Maybe (fromMaybe, isJust)
@@ -25,13 +26,17 @@ import Web.Views.Demandas
 import Web.Views.Workers (fragmentoWorkers)
 import Web.Views.NovaDemanda
   (DadosFormulario (..), codificarConfirmacao, formularioVazio, linhaEntrada, paginaNovaDemanda)
+import Web.Views.RefazerDemanda (DadosRefazer (..), paginaRefazer)
 
 import AppState (AppState (..), estadosWorkersConectadosSTM)
-import Database (inserirDemandasDB, listarDemandasDB, listarWorkersDB)
-import Domain.Pastas (caminhoDoResultado)
+import Database
+  ( DemandaParaRefazer (..), buscarDemandaParaRefazerDB, inserirDemandasDB, listarDemandasDB, listarWorkersDB
+  , refazerDemandaDB )
+import Domain.Pastas (caminhoDaPastaDeFalha, caminhoDoResultado, caminhoLocal)
 import Domain.Types
 import Filtro
 import LogsDemandas (caminhoLogsDemanda, nomeDownloadLogs)
+import Log (exibirDemanda)
 import ValidacaoDemanda (Validacao (..), conflitoEmAndamento, validarNovasDemandas)
 
 routes :: AppState -> ScottyM ()
@@ -130,8 +135,67 @@ routes state = do
                 Left motivo -> mostrar status400 marcado { dfErro = Just ("Nenhuma demanda foi criada. " <> motivo) }
                 Right _ -> redirect "/"
 
+  -- "Tentar novamente" numa demanda com erro: a página mostra o que vai
+  -- acontecer e o envio cria uma demanda nova (ver 'refazerDemandaDB')
+  get "/demandas/:id/refazer" $ do
+    did <- DemandaId . fromInteger <$> pathParam "id"
+    mostrarRefazer status200 did Nothing
+
+  post "/demandas/:id/refazer" $ do
+    did <- DemandaId . fromInteger <$> pathParam "id"
+    (_, impedimento) <- liftIO (situacaoParaRefazer did)
+    case impedimento of
+      Just _ -> mostrarRefazer status400 did Nothing
+      Nothing -> do
+        agora <- liftIO getCurrentTime
+        nova <- liftIO $ refazerDemandaDB (stDb state) did agora conflitoEmAndamento
+        case nova of
+          Left motivo -> mostrarRefazer status400 did (Just motivo)
+          Right _ -> redirect "/"
+
   where
     dadosWorkers = (,) <$> listarWorkersDB (stDb state) <*> atomically (estadosWorkersConectadosSTM state)
+
+    -- A demanda e o que impede de refazê-la, se algo impedir. Um worker que
+    -- ainda informa executar a demanda (ex.: o orquestrador a marcou como erro
+    -- por falta de contato, mas o worker voltou) a entregaria depois, por cima
+    -- da nova.
+    situacaoParaRefazer did = do
+      encontrada <- buscarDemandaParaRefazerDB (stDb state) did
+      case encontrada of
+        Nothing -> pure (Nothing, Just "Esta demanda não existe.")
+        Just pr -> do
+          estados <- atomically (estadosWorkersConectadosSTM state)
+          evidenciaExiste <- doesFileExist (caminhoLocal (stPastaCompartilhada state) (prEvidencia pr))
+          let executando = (prWorker pr >>= \w -> Map.lookup w estados) == Just (Ocupada did)
+              impedimento
+                | not (prEmErro pr) = Just "Só demandas com erro podem ser tentadas novamente."
+                | Just nova <- prRefeitaComo pr = Just ("Esta demanda já foi refeita como " <> exibirDemanda nova <> ".")
+                | executando = Just "O worker ainda informa estar executando esta demanda. Espere ele terminar e tente de novo."
+                | not evidenciaExiste = Just ("A evidência " <> unCaminho (prEvidencia pr) <> " não existe mais na pasta Demandas.")
+                | otherwise = Nothing
+          pure (Just pr, impedimento)
+
+    mostrarRefazer codigo did avisoExtra = do
+      (encontrada, impedimento) <- liftIO (situacaoParaRefazer did)
+      case encontrada of
+        Nothing -> do
+          status status404
+          text "Esta demanda não existe."
+        Just pr -> do
+          let sp = prSP pr
+              resultado = caminhoDoResultado sp (prEvidencia pr)
+          status codigo
+          html $ renderText $ paginaRefazer DadosRefazer
+            { drfId = did
+            , drfSP = T.pack (show (numero sp)) <> "/" <> T.pack (show (ano sp))
+            , drfEvidencia = prEvidencia pr
+            , drfErro = prMensagemErro pr
+            , drfResultado = resultado
+            , drfGuardada = caminhoDaPastaDeFalha did resultado
+            , drfAviso = maybe impedimento Just avisoExtra
+            , drfPodeRefazer = not (isJust impedimento)
+            }
 
 -- | Lê os filtros da URL. Valores ausentes ou desconhecidos viram o padrão.
 lerFiltro :: ActionM FiltroDemandas
