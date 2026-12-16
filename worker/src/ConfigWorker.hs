@@ -43,6 +43,7 @@ import Util (tentar)
 -- >   "orquestrador": "10.0.0.5",
 -- >   "workerId": "WIN-PA-01",
 -- >   "pa": { "executavel": "C:\\Users\\PA\\Desktop\\PA_Auto\\run_ahk.bat", "argumentos": [] },
+-- >   "pastaTrabalho": "C:\\OrqFor\\trabalho",
 -- >   "pastaCompartilhada": "\\\\servidor\\Compartilhado",
 -- >   "resolucao": { "largura": 1920, "altura": 1080 },
 -- >   "escala": 100
@@ -69,6 +70,13 @@ data ConfigWorker = ConfigWorker
   , cfgPastaCompartilhada :: FilePath
     -- ^ Raiz da pasta compartilhada, com as pastas Demandas e Processados
     -- (ver "Domain.Pastas")
+  , cfgPastaTrabalho      :: FilePath
+    -- ^ Pasta local (num disco da própria máquina, e não na pasta compartilhada)
+    -- em que o programa da etapa grava a saída (o relatório do PA; a saída do
+    -- IPED e o .7z). Os programas escrevem muitos arquivos, o que é lento numa
+    -- pasta de rede; a pasta compartilhada recebe os resultados prontos, no fim
+    -- (ver "Etapas.Envio"). Cada demanda usa uma subpasta, que o worker apaga
+    -- depois do envio e mantém se a demanda falhar. Caminho absoluto.
   } deriving (Show)
 
 -- | O que o worker processa, com o que cada tipo precisa.
@@ -86,11 +94,6 @@ data ConfigIPED = ConfigIPED
   , ipedCompactador :: Programa
     -- ^ 7-Zip de linha de comando (7zz ou 7z.exe), que compacta os resultados
     -- num .7z com senha
-  , ipedPastaTrabalho :: FilePath
-    -- ^ Pasta local (num disco da própria máquina, e não na pasta compartilhada)
-    -- em que o IPED grava a saída e o 7-Zip cria o .7z. Cada demanda usa uma
-    -- subpasta, que o worker apaga ao enviar os resultados à pasta compartilhada
-    -- e mantém se a demanda falhar. Caminho absoluto.
   } deriving (Show)
 
 data ConfigPA = ConfigPA
@@ -160,21 +163,24 @@ carregarConfig caminho = lerConfigJson caminho >>= either (pure . Left) validar
           subpastas = [ raiz </> T.unpack p | p <- [pastaEntradas, pastaResultados] ]
       subpastasExistem <- mapM doesDirectoryExist subpastas
       (problemasFuncao, mFuncao) <- validarFuncao raiz ac
+      problemasTrabalho <- validarPastaTrabalho (acPastaTrabalho ac)
       let vazios = [ campo | (campo, valor) <- [ ("orquestrador", T.pack (acOrquestrador ac))
                                                 , ("workerId", unWorkerId (acWorkerId ac)) ]
                            , T.null (T.strip valor) ]
           problemas = [ "o campo \"" <> campo <> "\" está vazio" | campo <- vazios ]
                    <> problemasFuncao
+                   <> problemasTrabalho
                    <> [ "a pasta " <> T.pack p <> " não existe (o campo \"pastaCompartilhada\" precisa apontar \
                         \para a raiz da pasta compartilhada, com as pastas " <> pastaEntradas <> " e "
                         <> pastaResultados <> ")"
                       | (p, False) <- zip subpastas subpastasExistem ]
-      pure $ case (problemas, mFuncao) of
-        ([], Just funcao) -> Right ConfigWorker
+      pure $ case (problemas, mFuncao, acPastaTrabalho ac) of
+        ([], Just funcao, Just trabalho) -> Right ConfigWorker
           { cfgOrquestrador = acOrquestrador ac
           , cfgWorkerId = acWorkerId ac
           , cfgFuncao = funcao
           , cfgPastaCompartilhada = raiz
+          , cfgPastaTrabalho = trabalho
           }
         _ -> Left $ "Configuração em " <> T.pack caminho <> ": " <> T.intercalate "; " problemas <> "."
 
@@ -197,16 +203,13 @@ validarFuncao raiz ac = case acTipo ac of
                       | Just e <- [acEscala ac], e < 100 || e > 500 ]
       pure (problemas, Just (ProcessaPA (ConfigPA script (acResolucao ac) (acEscala ac))))
     where
-      doOutroTipo = sobrando [ ("iped", isJust (acIped ac)), ("compactador", isJust (acCompactador ac))
-                             , ("pastaTrabalho", isJust (acPastaTrabalho ac)) ]
-  WorkerIPED -> case (acIped ac, acCompactador ac, acPastaTrabalho ac) of
-    (Just iped, Just compactador, Just trabalho) -> do
+      doOutroTipo = sobrando [("iped", isJust (acIped ac)), ("compactador", isJust (acCompactador ac))]
+  WorkerIPED -> case (acIped ac, acCompactador ac) of
+    (Just iped, Just compactador) -> do
       problemas <- concat <$> mapM programaInexistente [("iped", iped), ("compactador", compactador)]
-      problemasPasta <- prepararPastaTrabalho trabalho
-      pure (doOutroTipo <> problemas <> problemasPasta, Just (ProcessaIPED (ConfigIPED iped compactador trabalho)))
-    (mIped, mCompactador, mTrabalho) -> pure
-      ( concat [ faltando campo | (campo, False) <- [ ("iped", isJust mIped), ("compactador", isJust mCompactador)
-                                                    , ("pastaTrabalho", isJust mTrabalho) ] ]
+      pure (doOutroTipo <> problemas, Just (ProcessaIPED (ConfigIPED iped compactador)))
+    (mIped, mCompactador) -> pure
+      ( concat [ faltando campo | (campo, False) <- [("iped", isJust mIped), ("compactador", isJust mCompactador)] ]
           <> doOutroTipo
       , Nothing )
     where
@@ -221,10 +224,11 @@ validarFuncao raiz ac = case acTipo ac of
     sobrando campos = [ "o campo \"" <> campo <> "\" não se aplica a um worker do tipo " <> tipo
                       | (campo, presente) <- campos, presente ]
 
--- | A pasta de trabalho do IPED precisa ser um caminho absoluto e poder ser
--- criada por este usuário.
-prepararPastaTrabalho :: FilePath -> IO [Text]
-prepararPastaTrabalho trabalho
+-- | A pasta de trabalho é obrigatória, precisa ser um caminho absoluto e poder
+-- ser criada por este usuário.
+validarPastaTrabalho :: Maybe FilePath -> IO [Text]
+validarPastaTrabalho Nothing = pure [ "o campo \"pastaTrabalho\" é obrigatório" ]
+validarPastaTrabalho (Just trabalho)
   | not (isAbsolute trabalho) =
       pure [ "o campo \"pastaTrabalho\" precisa ser um caminho absoluto: " <> T.pack trabalho ]
   | otherwise = do

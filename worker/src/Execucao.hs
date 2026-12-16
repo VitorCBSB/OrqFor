@@ -32,7 +32,7 @@ import Data.Time (defaultTimeLocale, formatTime, getCurrentTime, getZonedTime)
 import System.Directory
   ( createDirectoryIfMissing, doesDirectoryExist, doesFileExist, doesPathExist, listDirectory, removeDirectory
   , removeDirectoryRecursive, renameDirectory )
-import System.FilePath ((</>))
+import System.FilePath (makeRelative, (</>))
 
 import Ambiente
 import ArquivosDemanda (arquivoLogDemanda)
@@ -125,15 +125,27 @@ etapaPA :: Contexto -> FilePath -> ConfigPA -> Passo MsgDoWorker
 etapaPA ctx raiz configPA
   | tipoDaEntrada entrada /= Just ExtracaoCellebrite =
       pure (Left (Falha ("A demanda chegou ao PA sem uma extração .ufdx: " <> unCaminho entrada <> ".")))
-  | otherwise =
-  -- Antes de criar qualquer coisa, para não deixar uma pasta de resultados
-  -- vazia por causa de um caminho errado
-  comoFalha (verificarEntrada evidencia) >>? \() ->
-  comoFalha (prepararPasta ctx (pastaDeFalha ctx raiz)) >>? \() ->
-  executarPA ctx (paScript configPA) evidencia >>? \ufdr ->
-  pure $ case caminhoCompartilhadoDe raiz ufdr of
-    Just relativo -> Right (PAConcluido (ctxDemandaId ctx) relativo)
-    Nothing -> Left (Falha ("O UFDR foi gerado fora da pasta compartilhada: " <> T.pack ufdr <> "."))
+  | otherwise = do
+      trabalho <- novaPastaDeTrabalho ctx
+      resultado <-
+        -- Antes de criar qualquer coisa, para não deixar uma pasta de resultados
+        -- vazia por causa de um caminho errado
+        comoFalha (verificarEntrada evidencia) >>? \() ->
+        comoFalha (prepararPasta ctx (pastaDeFalha ctx raiz)) >>? \() ->
+        comoFalha (criarPastaTrabalho ctx trabalho) >>? \() ->
+        executarPA ctx (paScript configPA) trabalho evidencia >>? \ufdrLocal ->
+        enviarResultados ctx trabalho >>? \() -> do
+          removerPastaDeTrabalho ctx trabalho
+          -- O UFDR agora está na pasta de resultados, na pasta compartilhada
+          let ufdr = ctxPasta ctx </> makeRelative trabalho ufdrLocal
+          pure $ case caminhoCompartilhadoDe raiz ufdr of
+            Just relativo -> Right (PAConcluido (ctxDemandaId ctx) relativo)
+            Nothing -> Left (Falha ("O UFDR foi gerado fora da pasta compartilhada: " <> T.pack ufdr <> "."))
+      -- Uma recusa devolve a demanda à fila: a pasta de trabalho, vazia, não deve sobrar
+      case resultado of
+        Left (Recusa _) -> removerSeVazia trabalho
+        _ -> pure ()
+      pure resultado
   where
     entrada = demandaEntrada (ctxDemanda ctx)
     evidencia = caminhoLocal raiz entrada
@@ -146,13 +158,8 @@ etapaIPED ctx raiz configIPED resultado =
     (Nothing, _) -> pure (Left (Falha "A demanda chegou ao IPED sem o que processar (o UFDR gerado pelo PA ou a imagem .E01)."))
     (_, Nothing) -> pure (Left (Falha ("A evidência da demanda não é um .ufdx nem um .E01: " <> unCaminho (demandaEntrada demanda) <> ".")))
     (Just entrada, Just tipo) -> do
-      agora <- getZonedTime
+      trabalho <- novaPastaDeTrabalho ctx
       let arquivo = caminhoLocal raiz entrada
-          -- Uma pasta por tentativa (a data evita misturar com restos de uma
-          -- demanda de mesmo número de um banco anterior)
-          trabalho = ipedPastaTrabalho configIPED
-            </> ("demanda-" <> show (unDemandaId (ctxDemandaId ctx)) <> "_"
-                 <> formatTime defaultTimeLocale "%Y%m%d-%H%M%S" agora)
           -- Sem o PA, é o IPED que começa a pasta de resultados
           prepararSaida = case tipo of
             ImagemE01 -> prepararPasta ctx (pastaDeFalha ctx raiz)
@@ -169,7 +176,17 @@ etapaIPED ctx raiz configIPED resultado =
   where
     demanda = ctxDemanda ctx
 
--- | Cria a pasta local em que o IPED grava a saída e o 7-Zip cria o .7z.
+-- | A pasta local desta execução da demanda, dentro da pasta de trabalho do
+-- worker. Uma por tentativa: a data evita misturar com restos de uma demanda de
+-- mesmo número de um banco anterior.
+novaPastaDeTrabalho :: Contexto -> IO FilePath
+novaPastaDeTrabalho ctx = do
+  agora <- getZonedTime
+  pure (cfgPastaTrabalho (ambConfig (ctxAmbiente ctx))
+          </> ("demanda-" <> show (unDemandaId (ctxDemandaId ctx)) <> "_"
+               <> formatTime defaultTimeLocale "%Y%m%d-%H%M%S" agora))
+
+-- | Cria a pasta local em que o programa da etapa grava a saída.
 criarPastaTrabalho :: Contexto -> FilePath -> IO (Either Text ())
 criarPastaTrabalho ctx trabalho = do
   criada <- tentar (createDirectoryIfMissing True trabalho)

@@ -11,7 +11,7 @@ import System.FilePath ((</>))
 import System.IO (BufferMode (LineBuffering), hSetBuffering, hSetEncoding, stderr, stdout, utf8)
 
 import Ambiente (atualizarSituacaoSessao, novoAmbiente)
-import ConfigWorker (ConfigIPED (..), ConfigPA (..), ConfigWorker (..), Funcao (..), Resolucao (..), carregarConfig, tipoDaFuncao)
+import ConfigWorker (ConfigPA (..), ConfigWorker (..), Funcao (..), Resolucao (..), carregarConfig, tipoDaFuncao)
 import Domain.Types (codigoTipoWorker)
 import Diretorios (Componente (Worker), Diretorios (..), diretoriosDe)
 import Log (registrar)
@@ -62,8 +62,9 @@ main = do
   registrar "Configuração" $ "Lida de " <> T.pack caminhoConfig
     <> "; tipo: " <> codigoTipoWorker (tipoDaFuncao (cfgFuncao cfg))
     <> "; pasta compartilhada: " <> T.pack (cfgPastaCompartilhada cfg)
+    <> "; pasta de trabalho: " <> T.pack (cfgPastaTrabalho cfg)
     <> case cfgFuncao cfg of
-         ProcessaIPED configIPED -> "; pasta de trabalho: " <> T.pack (ipedPastaTrabalho configIPED)
+         ProcessaIPED _ -> ""
          ProcessaPA configPA ->
            (case paResolucao configPA of
               Just (Resolucao l a) -> "; resolução exigida: " <> T.pack (show l) <> "x" <> T.pack (show a)

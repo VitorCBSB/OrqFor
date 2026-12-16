@@ -281,6 +281,7 @@ a partir de `worker/worker.exemplo.json`:
     "executavel": "C:\\Users\\PA\\Desktop\\PA_Auto\\run_ahk.bat",
     "argumentos": []
   },
+  "pastaTrabalho": "C:\\OrqFor\\trabalho",
   "pastaCompartilhada": "\\\\servidor\\Compartilhado",
   "resolucao": { "largura": 1920, "altura": 1080 },
   "escala": 100
@@ -289,6 +290,12 @@ a partir de `worker/worker.exemplo.json`:
 
 - `pa.executavel`: o `.bat` do script. O `config.ini` precisa estar na mesma
   pasta.
+- `pastaTrabalho`: uma pasta num disco local da máquina, com caminho absoluto.
+  O Physical Analyzer grava o relatório (o UFDR) nela, e a pasta compartilhada
+  só recebe o resultado pronto, no fim (etapa "Enviando os resultados"). Use um
+  caminho curto: ele evita o limite de 260 caracteres do Windows durante o
+  processamento. Cada demanda usa uma subpasta, apagada depois do envio; numa
+  falha, ela fica para diagnóstico.
 - `resolucao` e `escala`: as da calibração do script. São opcionais: sem elas,
   o worker não as confere.
 - No JSON, cada `\` do Windows é escrito `\\`.

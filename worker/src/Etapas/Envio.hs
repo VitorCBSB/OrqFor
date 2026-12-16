@@ -1,11 +1,12 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Etapa final do worker de IPED: leva os resultados, produzidos na pasta de
--- trabalho local, para a pasta de resultados da demanda na pasta compartilhada.
+-- | Etapa final de cada worker (PA e IPED): leva os resultados, produzidos na
+-- pasta de trabalho local, para a pasta de resultados da demanda na pasta
+-- compartilhada.
 --
--- O IPED escreve muitos arquivos pequenos, o que é lento numa pasta de rede;
--- por isso ele trabalha no disco local, e a pasta compartilhada recebe os
--- arquivos prontos, copiados em sequência.
+-- O Physical Analyzer e o IPED escrevem muitos arquivos, o que é lento numa
+-- pasta de rede; por isso trabalham no disco local, e a pasta compartilhada
+-- recebe os arquivos prontos, copiados em sequência.
 --
 -- Os arquivos são copiados primeiro para uma pasta temporária dentro da pasta
 -- de resultados e só depois recebem os nomes finais, com o .7z por último. Assim

@@ -21,10 +21,11 @@ import Etapas.Contexto
 import Etapas.Programa
 import ScriptPA
 
--- | Processa a extração informada (o EvidenceCollection.ufdx) e devolve o
--- caminho do UFDR gerado.
-executarPA :: Contexto -> Programa -> FilePath -> Passo FilePath
-executarPA ctx pa evidencia =
+-- | Processa a extração informada (o .ufdx), na pasta local de trabalho, e
+-- devolve o caminho do UFDR gerado nela. Só a extração é lida da pasta
+-- compartilhada; o relatório é gravado no disco local (ver "Etapas.Envio").
+executarPA :: Contexto -> Programa -> FilePath -> FilePath -> Passo FilePath
+executarPA ctx pa trabalho evidencia =
   comoFalha (configurarScriptPA pa ajustes) >>? \nomeUfdr -> do
     anotar ctx ("config.ini ajustado: SaveTo = " <> T.pack pasta <> ", ReportSubDir = " <> T.pack subpastaProcessadosPA
                 <> ", File1 = " <> T.pack evidencia <> ", ExaminerName = " <> ajExaminador ajustes)
@@ -35,7 +36,7 @@ executarPA ctx pa evidencia =
         anotar ctx ("UFDR gerado: " <> T.pack ufdr)
         pure (Right ufdr)
   where
-    pasta = ctxPasta ctx
+    pasta = trabalho
     ajustes = AjustesScript
       { ajPastaResultado = pasta
       , ajExtracao = evidencia
